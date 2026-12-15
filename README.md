@@ -80,6 +80,15 @@ Por defecto usa `feeds.txt` y `seen_ids.txt` en el directorio actual. Puedes esp
 ./target/release/rss_daemon --feeds ~/.config/rustrss/feeds.txt --state ~/.local/state/rustrss/seen_ids.txt
 ```
 
+### 5. Versión y actualizaciones vía Git (`--version`, `--check-update`, `--update`)
+Puedes ver la versión actual (tag + hash de Git), comprobar si hay nuevos commits/tags en `origin/main` y actualizar + recompilar automáticamente (preservando tus cambios locales en `feeds.txt`):
+
+```bash
+./target/release/rss_daemon --version        # o -V
+./target/release/rss_daemon --check-update   # solo verifica si hay cambios
+./target/release/rss_daemon --update         # o -u: git pull --ff-only + cargo build --release
+```
+
 ---
 
 ## Uso de la interfaz TUI

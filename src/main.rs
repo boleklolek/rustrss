@@ -1,6 +1,7 @@
 mod feeds_store;
 mod fetcher;
 mod tui;
+mod updater;
 
 use chrono::Utc;
 use feeds_store::parse_feeds;
@@ -17,6 +18,9 @@ use tokio::time::interval;
 #[derive(Debug, PartialEq, Eq)]
 struct CliConfig {
     headless: bool,
+    show_version: bool,
+    check_update: bool,
+    run_update: bool,
     keywords: Vec<String>,
     feeds_path: PathBuf,
     state_path: PathBuf,
@@ -24,6 +28,9 @@ struct CliConfig {
 
 fn parse_cli_args(args: &[String]) -> CliConfig {
     let mut headless = false;
+    let mut show_version = false;
+    let mut check_update = false;
+    let mut run_update = false;
     let mut keywords = Vec::new();
     let mut feeds_path = PathBuf::from("feeds.txt");
     let mut state_path = PathBuf::from("seen_ids.txt");
@@ -33,6 +40,18 @@ fn parse_cli_args(args: &[String]) -> CliConfig {
         match args[i].as_str() {
             "--headless" | "-c" => {
                 headless = true;
+                i += 1;
+            }
+            "--version" | "-V" => {
+                show_version = true;
+                i += 1;
+            }
+            "--check-update" => {
+                check_update = true;
+                i += 1;
+            }
+            "--update" | "-u" => {
+                run_update = true;
                 i += 1;
             }
             "--filter" | "-f" => {
@@ -66,6 +85,9 @@ fn parse_cli_args(args: &[String]) -> CliConfig {
 
     CliConfig {
         headless,
+        show_version,
+        check_update,
+        run_update,
         keywords,
         feeds_path,
         state_path,
@@ -76,6 +98,63 @@ fn parse_cli_args(args: &[String]) -> CliConfig {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
     let cli = parse_cli_args(&args);
+
+    if cli.show_version {
+        println!("{}", updater::current_version_string());
+        return Ok(());
+    }
+
+    if cli.check_update {
+        match updater::check_for_updates() {
+            Ok(updater::UpdateStatus::UpToDate {
+                local_short,
+                latest_tag,
+            }) => {
+                println!(
+                    "{} — ya estás actualizado ({}{}).",
+                    updater::current_version_string(),
+                    local_short,
+                    latest_tag
+                        .map(|t| format!(", tag {}", t))
+                        .unwrap_or_default()
+                );
+            }
+            Ok(updater::UpdateStatus::Available {
+                behind,
+                local_short,
+                remote_short,
+                latest_tag,
+                changelog,
+            }) => {
+                println!(
+                    "Actualización disponible: {} commit(s) nuevos ({} -> {}{}).",
+                    behind,
+                    local_short,
+                    remote_short,
+                    latest_tag
+                        .map(|t| format!(", tag {}", t))
+                        .unwrap_or_default()
+                );
+                if !changelog.is_empty() {
+                    println!("\n{}\n", changelog);
+                }
+                println!("Ejecuta con '--update' para actualizar.");
+            }
+            Err(e) => {
+                eprintln!("Error comprobando actualizaciones: {}", e);
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
+
+    if cli.run_update {
+        if let Err(e) = updater::run_self_update() {
+            eprintln!("Error actualizando: {}", e);
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
 
     let raw_feeds = fs::read_to_string(&cli.feeds_path).await.unwrap_or_default();
     let initial_urls = parse_feeds(&raw_feeds);
@@ -239,8 +318,20 @@ mod tests {
 
         let cfg = parse_cli_args(&args);
         assert!(cfg.headless);
+        assert!(!cfg.show_version);
+        assert!(!cfg.check_update);
+        assert!(!cfg.run_update);
         assert_eq!(cfg.keywords, vec!["rust", "linux"]);
         assert_eq!(cfg.feeds_path, PathBuf::from("/tmp/my_feeds.txt"));
         assert_eq!(cfg.state_path, PathBuf::from("/tmp/seen.txt"));
+
+        let update_args: Vec<String> = vec!["rss_daemon", "--check-update", "--update", "-V"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let ucfg = parse_cli_args(&update_args);
+        assert!(ucfg.check_update);
+        assert!(ucfg.run_update);
+        assert!(ucfg.show_version);
     }
 }
