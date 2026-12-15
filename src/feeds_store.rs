@@ -96,6 +96,51 @@ where
     Ok(())
 }
 
+fn insert_url_under_topic(mut content: String, clean_url: &str, target_topic: Option<&str>) -> String {
+    if let Some(topic) = target_topic.map(str::trim).filter(|t| !t.is_empty()) {
+        let mut lines: Vec<String> = content.lines().map(String::from).collect();
+        let mut insert_idx = None;
+        let mut in_target = false;
+        for (i, line) in lines.iter().enumerate() {
+            let trimmed = line.trim();
+            if let Some(h) = trimmed.strip_prefix('#') {
+                if in_target {
+                    insert_idx = Some(i);
+                    break;
+                }
+                if h.trim() == topic {
+                    in_target = true;
+                }
+            } else if in_target && !trimmed.is_empty() {
+                insert_idx = Some(i + 1);
+            }
+        }
+        if let Some(idx) = insert_idx {
+            lines.insert(idx, clean_url.to_string());
+            return format!("{}\n", lines.join("\n"));
+        } else if in_target {
+            lines.push(clean_url.to_string());
+            return format!("{}\n", lines.join("\n"));
+        }
+
+        if !content.is_empty() && !content.ends_with('\n') {
+            content.push('\n');
+        }
+        if !content.is_empty() {
+            content.push('\n');
+        }
+        content.push_str(&format!("# {}\n{}\n", topic, clean_url));
+        return content;
+    }
+
+    if !content.is_empty() && !content.ends_with('\n') {
+        content.push('\n');
+    }
+    content.push_str(clean_url);
+    content.push('\n');
+    content
+}
+
 pub async fn add_feed(
     path: &Path,
     raw_url: &str,
@@ -114,49 +159,8 @@ pub async fn add_feed(
         return Ok(AddFeedOutcome::Duplicate);
     }
 
-    update_feeds_file(path, urls, groups, |mut content| {
-        if let Some(topic) = target_topic.map(str::trim).filter(|t| !t.is_empty()) {
-            let mut lines: Vec<String> = content.lines().map(String::from).collect();
-            let mut insert_idx = None;
-            let mut in_target = false;
-            for (i, line) in lines.iter().enumerate() {
-                let trimmed = line.trim();
-                if let Some(h) = trimmed.strip_prefix('#') {
-                    if in_target {
-                        insert_idx = Some(i);
-                        break;
-                    }
-                    if h.trim() == topic {
-                        in_target = true;
-                    }
-                } else if in_target && !trimmed.is_empty() {
-                    insert_idx = Some(i + 1);
-                }
-            }
-            if let Some(idx) = insert_idx {
-                lines.insert(idx, clean.clone());
-                return format!("{}\n", lines.join("\n"));
-            } else if in_target {
-                lines.push(clean.clone());
-                return format!("{}\n", lines.join("\n"));
-            }
-
-            if !content.is_empty() && !content.ends_with('\n') {
-                content.push('\n');
-            }
-            if !content.is_empty() {
-                content.push('\n');
-            }
-            content.push_str(&format!("# {}\n{}\n", topic, clean));
-            return content;
-        }
-
-        if !content.is_empty() && !content.ends_with('\n') {
-            content.push('\n');
-        }
-        content.push_str(&clean);
-        content.push('\n');
-        content
+    update_feeds_file(path, urls, groups, |content| {
+        insert_url_under_topic(content, &clean, target_topic)
     })
     .await?;
 
@@ -222,6 +226,88 @@ pub async fn remove_feed(
         }
     })
     .await
+}
+
+pub async fn rename_topic(
+    path: &Path,
+    old_topic: &str,
+    new_topic: &str,
+    urls: &Arc<RwLock<Vec<String>>>,
+    groups: &mut Vec<FeedGroup>,
+) -> io::Result<bool> {
+    let clean_new = new_topic.trim().to_string();
+    if clean_new.is_empty() || clean_new == old_topic {
+        return Ok(false);
+    }
+
+    update_feeds_file(path, urls, groups, |content| {
+        let mut renamed_header = false;
+        let mut lines: Vec<String> = content
+            .lines()
+            .map(|line| {
+                let trimmed = line.trim();
+                if let Some(h) = trimmed.strip_prefix('#') {
+                    if h.trim() == old_topic {
+                        renamed_header = true;
+                        return format!("# {}", clean_new);
+                    }
+                }
+                line.to_string()
+            })
+            .collect();
+
+        if !renamed_header && old_topic == "General" {
+            lines.insert(0, format!("# {}", clean_new));
+        }
+
+        if lines.is_empty() {
+            String::new()
+        } else {
+            format!("{}\n", lines.join("\n"))
+        }
+    })
+    .await?;
+
+    Ok(true)
+}
+
+pub async fn move_feed_to_topic(
+    path: &Path,
+    feed_url: &str,
+    new_topic: &str,
+    urls: &Arc<RwLock<Vec<String>>>,
+    groups: &mut Vec<FeedGroup>,
+) -> io::Result<bool> {
+    let clean_topic = new_topic.trim();
+    let target = if clean_topic.is_empty() {
+        "General"
+    } else {
+        clean_topic
+    };
+
+    update_feeds_file(path, urls, groups, |content| {
+        let mut removed = false;
+        let remaining: Vec<&str> = content
+            .lines()
+            .filter(|line| {
+                if !removed && line.trim() == feed_url {
+                    removed = true;
+                    false
+                } else {
+                    true
+                }
+            })
+            .collect();
+        let stripped = if remaining.is_empty() {
+            String::new()
+        } else {
+            format!("{}\n", remaining.join("\n"))
+        };
+        insert_url_under_topic(stripped, feed_url, Some(target))
+    })
+    .await?;
+
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -342,6 +428,26 @@ https://hnrss.org/frontpage
         assert!(groups
             .iter()
             .any(|g| g.topic == "Linux" && g.feeds == vec!["https://lwn.net/headlines/rss"]));
+
+        assert!(rename_topic(&file, "Linux", "Kernel", &urls, &mut groups)
+            .await
+            .unwrap());
+        assert!(groups
+            .iter()
+            .any(|g| g.topic == "Kernel" && g.feeds == vec!["https://lwn.net/headlines/rss"]));
+
+        assert!(move_feed_to_topic(
+            &file,
+            "https://lwn.net/headlines/rss",
+            "Rust",
+            &urls,
+            &mut groups
+        )
+        .await
+        .unwrap());
+        assert!(groups
+            .iter()
+            .any(|g| g.topic == "Rust" && g.feeds.contains(&"https://lwn.net/headlines/rss".to_string())));
 
         let _ = fs::remove_dir_all(&dir).await;
     }

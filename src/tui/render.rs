@@ -61,6 +61,22 @@ pub fn draw_ui(
             state.feed_input.as_str(),
             Color::Yellow,
         ),
+        InputMode::RenameTopic { old_topic } => (
+            format!(
+                " Renombrar categoría '{}' (Enter guardar, Esc cancelar) ",
+                old_topic
+            ),
+            state.feed_input.as_str(),
+            Color::Yellow,
+        ),
+        InputMode::MoveFeedTopic { url } => (
+            format!(
+                " Cambiar categoría/tag para '{}' (vacío = 'General', Enter guardar) ",
+                short_feed_label(url)
+            ),
+            state.feed_input.as_str(),
+            Color::Yellow,
+        ),
         InputMode::ConfirmDeleteFeed { label, .. } => (
             format!(
                 " ¿Eliminar feed '{}'? ('s'/'y'/Enter confirmar, Esc/'n' cancelar) ",

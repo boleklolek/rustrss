@@ -18,6 +18,12 @@ pub enum InputMode {
     EditFeed {
         index: usize,
     },
+    RenameTopic {
+        old_topic: String,
+    },
+    MoveFeedTopic {
+        url: String,
+    },
     ConfirmDeleteFeed {
         urls: Vec<String>,
         label: String,

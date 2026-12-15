@@ -121,6 +121,7 @@ La pantalla se divide en **3 paneles**:
 | `j` / `↓` y `k` / `↑` | Subir o bajar por el árbol |
 | `Enter` / `Espacio` | Expandir/colapsar un tema o saltar a los artículos del nodo seleccionado |
 | `a` | Agregar un feed dentro del tema seleccionado (o asignarle uno nuevo) |
+| `e` | Renombrar la categoría seleccionada o cambiar el tag/categoría del feed seleccionado |
 | `d` / `Supr` | Eliminar el feed o tema completo seleccionado de `feeds.txt` (con confirmación) |
 
 ### Gestor de `feeds.txt` (tecla `f`)

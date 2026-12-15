@@ -2,7 +2,8 @@ mod render;
 mod state;
 
 use crate::feeds_store::{
-    add_feed, is_valid_feed_url, load_feed_groups, remove_feed, replace_feed, AddFeedOutcome,
+    add_feed, is_valid_feed_url, load_feed_groups, move_feed_to_topic, remove_feed, rename_topic,
+    replace_feed, AddFeedOutcome,
 };
 use crate::fetcher::{save_articles_cache, Article};
 use crossterm::{
@@ -338,6 +339,101 @@ pub async fn run_tui(
                             }
                             _ => {}
                         },
+                        InputMode::RenameTopic { ref old_topic } => {
+                            let old_topic = old_topic.clone();
+                            match key.code {
+                                KeyCode::Enter => {
+                                    let new_name = state.feed_input.trim().to_string();
+                                    match rename_topic(
+                                        &feeds_path,
+                                        &old_topic,
+                                        &new_name,
+                                        &urls,
+                                        &mut state.feed_groups,
+                                    )
+                                    .await
+                                    {
+                                        Ok(true) => {
+                                            if state.collapsed_topics.remove(&old_topic) {
+                                                state.collapsed_topics.insert(new_name.clone());
+                                            }
+                                            *status_msg.write().await = format!(
+                                                "Categoría renombrada: '{}' → '{}'",
+                                                old_topic, new_name
+                                            );
+                                        }
+                                        Ok(false) => {
+                                            *status_msg.write().await =
+                                                "Nombre vacío o sin cambios.".to_string();
+                                        }
+                                        Err(e) => {
+                                            *status_msg.write().await =
+                                                format!("Error renombrando categoría: {}", e);
+                                        }
+                                    }
+                                    state.feed_input.clear();
+                                    state.mode = InputMode::Normal;
+                                }
+                                KeyCode::Esc => {
+                                    state.feed_input.clear();
+                                    state.mode = InputMode::Normal;
+                                }
+                                KeyCode::Backspace => {
+                                    state.feed_input.pop();
+                                }
+                                KeyCode::Char(c) => {
+                                    state.feed_input.push(c);
+                                }
+                                _ => {}
+                            }
+                        }
+                        InputMode::MoveFeedTopic { ref url } => {
+                            let url = url.clone();
+                            match key.code {
+                                KeyCode::Enter => {
+                                    let target = state.feed_input.trim().to_string();
+                                    let shown = if target.is_empty() {
+                                        "General".to_string()
+                                    } else {
+                                        target.clone()
+                                    };
+                                    match move_feed_to_topic(
+                                        &feeds_path,
+                                        &url,
+                                        &target,
+                                        &urls,
+                                        &mut state.feed_groups,
+                                    )
+                                    .await
+                                    {
+                                        Ok(_) => {
+                                            state.collapsed_topics.remove(&shown);
+                                            *status_msg.write().await = format!(
+                                                "Feed movido a '{}': {}",
+                                                shown, url
+                                            );
+                                        }
+                                        Err(e) => {
+                                            *status_msg.write().await =
+                                                format!("Error moviendo feed: {}", e);
+                                        }
+                                    }
+                                    state.feed_input.clear();
+                                    state.mode = InputMode::Normal;
+                                }
+                                KeyCode::Esc => {
+                                    state.feed_input.clear();
+                                    state.mode = InputMode::Normal;
+                                }
+                                KeyCode::Backspace => {
+                                    state.feed_input.pop();
+                                }
+                                KeyCode::Char(c) => {
+                                    state.feed_input.push(c);
+                                }
+                                _ => {}
+                            }
+                        }
                         InputMode::ConfirmDeleteFeed {
                             urls: ref to_delete,
                             ref label,
@@ -499,6 +595,21 @@ pub async fn run_tui(
                                         TreeNode::All | TreeNode::Feed { .. } => {
                                             state.focus = FocusPane::Articles;
                                         }
+                                    },
+                                    KeyCode::Char('e') => match &selected_node {
+                                        TreeNode::Topic { name, .. } => {
+                                            state.feed_input = name.clone();
+                                            state.mode = InputMode::RenameTopic {
+                                                old_topic: name.clone(),
+                                            };
+                                        }
+                                        TreeNode::Feed { topic, url } => {
+                                            state.feed_input = topic.clone();
+                                            state.mode = InputMode::MoveFeedTopic {
+                                                url: url.clone(),
+                                            };
+                                        }
+                                        TreeNode::All => {}
                                     },
                                     KeyCode::Char('d') | KeyCode::Delete => match &selected_node {
                                         TreeNode::Feed { url, .. } => {
