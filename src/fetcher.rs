@@ -1,0 +1,287 @@
+use chrono::{DateTime, Utc};
+use feed_rs::parser;
+use reqwest::{header, Client, StatusCode};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::fs;
+use tokio::sync::{mpsc, RwLock, Semaphore};
+use tokio::task::JoinSet;
+
+const MAX_PERSISTED_IDS: usize = 10_000;
+
+#[derive(Clone, Debug)]
+pub struct Article {
+    pub id: String,
+    pub feed_url: String,
+    pub feed_title: String,
+    pub title: String,
+    pub link: String,
+    pub published: DateTime<Utc>,
+    pub summary: String,
+}
+
+#[derive(Default)]
+struct FeedCache {
+    etag: Option<String>,
+    last_modified: Option<String>,
+}
+
+struct SeenStore {
+    set: HashSet<String>,
+    order: VecDeque<String>,
+}
+
+impl SeenStore {
+    fn new() -> Self {
+        Self {
+            set: HashSet::with_capacity(MAX_PERSISTED_IDS),
+            order: VecDeque::with_capacity(MAX_PERSISTED_IDS),
+        }
+    }
+
+    fn contains(&self, id: &str) -> bool {
+        self.set.contains(id)
+    }
+
+    fn insert(&mut self, id: String) {
+        if self.set.contains(&id) {
+            return;
+        }
+        if self.order.len() >= MAX_PERSISTED_IDS {
+            if let Some(oldest) = self.order.pop_front() {
+                self.set.remove(&oldest);
+            }
+        }
+        self.set.insert(id.clone());
+        self.order.push_back(id);
+    }
+}
+
+pub struct FetcherEngine {
+    client: Client,
+    semaphore: Arc<Semaphore>,
+    cache: RwLock<HashMap<String, FeedCache>>,
+    seen_store: RwLock<SeenStore>,
+    state_path: PathBuf,
+    keywords: Vec<String>,
+}
+
+impl FetcherEngine {
+    pub async fn new(
+        max_concurrent: usize,
+        keywords: Vec<String>,
+        state_path: impl AsRef<Path>,
+    ) -> Self {
+        let client = Client::builder()
+            .timeout(Duration::from_secs(6))
+            .connect_timeout(Duration::from_secs(3))
+            .user_agent("RustMinimalRSS/0.1")
+            .pool_max_idle_per_host(2)
+            .build()
+            .expect("Error inicializando cliente HTTP");
+
+        let path = state_path.as_ref().to_path_buf();
+        let mut store = SeenStore::new();
+
+        if let Ok(content) = fs::read_to_string(&path).await {
+            for line in content.lines() {
+                let clean = line.trim();
+                if !clean.is_empty() {
+                    store.insert(clean.to_string());
+                }
+            }
+        }
+
+        Self {
+            client,
+            semaphore: Arc::new(Semaphore::new(max_concurrent)),
+            cache: RwLock::new(HashMap::new()),
+            seen_store: RwLock::new(store),
+            state_path: path,
+            keywords: keywords.into_iter().map(|k| k.to_lowercase()).collect(),
+        }
+    }
+
+    pub async fn fetch_all(&self, urls: &[String], tx: mpsc::Sender<Vec<Article>>) -> usize {
+        let mut set = JoinSet::new();
+
+        for url in urls {
+            let url = url.clone();
+            let sem = self.semaphore.clone();
+            let client = self.client.clone();
+
+            let (etag, last_mod) = {
+                let cache = self.cache.read().await;
+                cache
+                    .get(&url)
+                    .map(|c| (c.etag.clone(), c.last_modified.clone()))
+                    .unwrap_or((None, None))
+            };
+
+            set.spawn(async move {
+                let _permit = sem.acquire_owned().await.ok()?;
+                Self::fetch_single(&client, &url, etag, last_mod).await
+            });
+        }
+
+        let mut total_new = 0;
+
+        while let Some(res) = set.join_next().await {
+            if let Ok(Some((url, new_cache, parsed_articles))) = res {
+                self.cache.write().await.insert(url, new_cache);
+
+                let mut batch = Vec::new();
+                {
+                    let mut store = self.seen_store.write().await;
+                    for art in parsed_articles {
+                        if !store.contains(&art.id) && self.matches_filter(&art) {
+                            store.insert(art.id.clone());
+                            batch.push(art);
+                        }
+                    }
+                }
+
+                if !batch.is_empty() {
+                    total_new += batch.len();
+                    let _ = tx.send(batch).await;
+                }
+            }
+        }
+
+        if total_new > 0 {
+            self.persist_seen_ids().await;
+        }
+
+        total_new
+    }
+
+    async fn persist_seen_ids(&self) {
+        let snapshot: String = {
+            let store = self.seen_store.read().await;
+            store
+                .order
+                .iter()
+                .map(|id| id.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        let tmp_path = self.state_path.with_extension("tmp");
+        if fs::write(&tmp_path, snapshot).await.is_ok() {
+            let _ = fs::rename(&tmp_path, &self.state_path).await;
+        }
+    }
+
+    async fn fetch_single(
+        client: &Client,
+        url: &str,
+        etag: Option<String>,
+        last_mod: Option<String>,
+    ) -> Option<(String, FeedCache, Vec<Article>)> {
+        let mut req = client.get(url);
+        if let Some(tag) = &etag {
+            req = req.header(header::IF_NONE_MATCH, tag);
+        }
+        if let Some(lm) = &last_mod {
+            req = req.header(header::IF_MODIFIED_SINCE, lm);
+        }
+
+        let resp = req.send().await.ok()?;
+
+        if resp.status() == StatusCode::NOT_MODIFIED || !resp.status().is_success() {
+            return None;
+        }
+
+        let next_etag = resp
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(String::from)
+            .or(etag);
+
+        let next_lm = resp
+            .headers()
+            .get(header::LAST_MODIFIED)
+            .and_then(|v| v.to_str().ok())
+            .map(String::from)
+            .or(last_mod);
+
+        let bytes = resp.bytes().await.ok()?;
+        let feed = parser::parse(&bytes[..]).ok()?;
+        let feed_title = feed
+            .title
+            .map(|t| t.content)
+            .unwrap_or_else(|| url.to_string());
+
+        let articles = feed
+            .entries
+            .into_iter()
+            .map(|entry| {
+                let link = entry
+                    .links
+                    .first()
+                    .map(|l| l.href.clone())
+                    .unwrap_or_default();
+                let title = entry
+                    .title
+                    .map(|t| t.content)
+                    .unwrap_or_else(|| "(Sin título)".into());
+                let summary = entry
+                    .summary
+                    .map(|s| strip_html(&s.content))
+                    .unwrap_or_default();
+                let published = entry.published.or(entry.updated).unwrap_or_else(Utc::now);
+
+                let raw_id = if entry.id.is_empty() {
+                    format!("{}-{}", link, title)
+                } else {
+                    entry.id
+                };
+                let id = raw_id.replace(['\n', '\r'], " ");
+
+                Article {
+                    id,
+                    feed_url: url.to_string(),
+                    feed_title: feed_title.clone(),
+                    title,
+                    link,
+                    published,
+                    summary,
+                }
+            })
+            .collect();
+
+        Some((
+            url.to_string(),
+            FeedCache {
+                etag: next_etag,
+                last_modified: next_lm,
+            },
+            articles,
+        ))
+    }
+
+    fn matches_filter(&self, article: &Article) -> bool {
+        if self.keywords.is_empty() {
+            return true;
+        }
+        let haystack = format!("{} {}", article.title, article.summary).to_lowercase();
+        self.keywords.iter().any(|kw| haystack.contains(kw))
+    }
+}
+
+fn strip_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut inside_tag = false;
+    for c in input.chars() {
+        match c {
+            '<' => inside_tag = true,
+            '>' => inside_tag = false,
+            _ if !inside_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
