@@ -1,6 +1,4 @@
 # Rust
-https://blog.rust-lang.org/feed.xml
-https://this-week-in-rust.org/rss.xml
 
 # Tech & News
 https://hnrss.org/frontpage

@@ -1,7 +1,8 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use feed_rs::parser;
 use reqwest::{header, Client, StatusCode};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -104,7 +105,11 @@ impl FetcherEngine {
         }
     }
 
-    pub async fn fetch_all(&self, urls: &[String], tx: mpsc::Sender<Vec<Article>>) -> usize {
+    pub async fn fetch_all(
+        &self,
+        urls: &[String],
+        tx: mpsc::Sender<Vec<Article>>,
+    ) -> (usize, usize) {
         let mut set = JoinSet::new();
 
         for url in urls {
@@ -121,31 +126,40 @@ impl FetcherEngine {
             };
 
             set.spawn(async move {
-                let _permit = sem.acquire_owned().await.ok()?;
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return FetchOutcome::Err;
+                };
                 Self::fetch_single(&client, &url, etag, last_mod).await
             });
         }
 
         let mut total_new = 0;
+        let mut error_count = 0;
 
         while let Some(res) = set.join_next().await {
-            if let Ok(Some((url, new_cache, parsed_articles))) = res {
-                self.cache.write().await.insert(url, new_cache);
+            match res {
+                Ok(FetchOutcome::Ok(url, new_cache, parsed_articles)) => {
+                    self.cache.write().await.insert(url, new_cache);
 
-                let mut batch = Vec::new();
-                {
-                    let mut store = self.seen_store.write().await;
-                    for art in parsed_articles {
-                        if !store.contains(&art.id) && self.matches_filter(&art) {
-                            store.insert(art.id.clone());
-                            batch.push(art);
+                    let mut batch = Vec::new();
+                    {
+                        let mut store = self.seen_store.write().await;
+                        for art in parsed_articles {
+                            if !store.contains(&art.id) && self.matches_filter(&art) {
+                                store.insert(art.id.clone());
+                                batch.push(art);
+                            }
                         }
                     }
-                }
 
-                if !batch.is_empty() {
-                    total_new += batch.len();
-                    let _ = tx.send(batch).await;
+                    if !batch.is_empty() {
+                        total_new += batch.len();
+                        let _ = tx.send(batch).await;
+                    }
+                }
+                Ok(FetchOutcome::NotModified) => {}
+                Ok(FetchOutcome::Err) | Err(_) => {
+                    error_count += 1;
                 }
             }
         }
@@ -154,7 +168,7 @@ impl FetcherEngine {
             self.persist_seen_ids().await;
         }
 
-        total_new
+        (total_new, error_count)
     }
 
     pub async fn prune_cache(&self, active_urls: &[String]) {
@@ -185,7 +199,7 @@ impl FetcherEngine {
         url: &str,
         etag: Option<String>,
         last_mod: Option<String>,
-    ) -> Option<(String, FeedCache, Vec<Article>)> {
+    ) -> FetchOutcome {
         let mut req = client.get(url);
         if let Some(tag) = &etag {
             req = req.header(header::IF_NONE_MATCH, tag);
@@ -194,10 +208,16 @@ impl FetcherEngine {
             req = req.header(header::IF_MODIFIED_SINCE, lm);
         }
 
-        let resp = req.send().await.ok()?;
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(_) => return FetchOutcome::Err,
+        };
 
-        if resp.status() == StatusCode::NOT_MODIFIED || !resp.status().is_success() {
-            return None;
+        if resp.status() == StatusCode::NOT_MODIFIED {
+            return FetchOutcome::NotModified;
+        }
+        if !resp.status().is_success() {
+            return FetchOutcome::Err;
         }
 
         let next_etag = resp
@@ -214,8 +234,14 @@ impl FetcherEngine {
             .map(String::from)
             .or(last_mod);
 
-        let bytes = resp.bytes().await.ok()?;
-        let feed = parser::parse(&bytes[..]).ok()?;
+        let bytes = match resp.bytes().await {
+            Ok(b) => b,
+            Err(_) => return FetchOutcome::Err,
+        };
+        let feed = match parser::parse(&bytes[..]) {
+            Ok(f) => f,
+            Err(_) => return FetchOutcome::Err,
+        };
         let feed_title = feed
             .title
             .map(|t| t.content)
@@ -261,14 +287,14 @@ impl FetcherEngine {
             })
             .collect();
 
-        Some((
+        FetchOutcome::Ok(
             url.to_string(),
             FeedCache {
                 etag: next_etag,
                 last_modified: next_lm,
             },
             articles,
-        ))
+        )
     }
 
     fn matches_filter(&self, article: &Article) -> bool {
@@ -278,6 +304,98 @@ impl FetcherEngine {
         let haystack = format!("{} {}", article.title, article.summary).to_lowercase();
         self.keywords.iter().any(|kw| haystack.contains(kw))
     }
+}
+
+enum FetchOutcome {
+    Ok(String, FeedCache, Vec<Article>),
+    NotModified,
+    Err,
+}
+
+fn escape_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn unescape_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('\\') => out.push('\\'),
+                Some('t') => out.push('\t'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+pub async fn load_articles_cache(path: &Path) -> Vec<Article> {
+    let Ok(content) = fs::read_to_string(path).await else {
+        return Vec::new();
+    };
+    let mut articles = Vec::new();
+    for line in content.lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() != 7 {
+            continue;
+        }
+        let Ok(ts) = parts[0].parse::<i64>() else {
+            continue;
+        };
+        let Some(published) = Utc.timestamp_opt(ts, 0).single() else {
+            continue;
+        };
+        articles.push(Article {
+            published,
+            feed_url: Arc::from(unescape_field(parts[1])),
+            feed_title: unescape_field(parts[2]),
+            title: unescape_field(parts[3]),
+            link: unescape_field(parts[4]),
+            id: unescape_field(parts[5]),
+            summary: unescape_field(parts[6]),
+        });
+    }
+    articles.sort_unstable_by(|a, b| b.published.cmp(&a.published));
+    articles
+}
+
+pub async fn save_articles_cache(path: &Path, articles: &[Article]) -> io::Result<()> {
+    let mut out = String::new();
+    for art in articles.iter().take(2000) {
+        out.push_str(&format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            art.published.timestamp(),
+            escape_field(art.feed_url.as_ref()),
+            escape_field(&art.feed_title),
+            escape_field(&art.title),
+            escape_field(&art.link),
+            escape_field(&art.id),
+            escape_field(&art.summary),
+        ));
+    }
+    let tmp_path = path.with_extension("tmp");
+    fs::write(&tmp_path, out).await?;
+    fs::rename(&tmp_path, path).await
 }
 
 fn strip_html(input: &str) -> String {
@@ -346,5 +464,40 @@ mod tests {
         assert!(!store.contains("id-4"));
         assert!(store.contains("id-5"));
         assert!(store.contains(&format!("id-{}", MAX_PERSISTED_IDS + 4)));
+    }
+
+    #[tokio::test]
+    async fn articles_cache_roundtrip() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustrss_cache_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).await.unwrap();
+        let path = dir.join("articles_cache.tsv");
+
+        let sample = vec![Article {
+            id: "id-1".into(),
+            feed_url: Arc::from("https://blog.rust-lang.org/feed.xml"),
+            feed_title: "Rust\tBlog".into(),
+            title: "Hello\nWorld".into(),
+            link: "https://blog.rust-lang.org/1".into(),
+            published: Utc.timestamp_opt(1_700_000_000, 0).single().unwrap(),
+            summary: "Summary \\ with tabs\tand newlines\n".into(),
+        }];
+
+        save_articles_cache(&path, &sample).await.unwrap();
+        let loaded = load_articles_cache(&path).await;
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, sample[0].id);
+        assert_eq!(loaded[0].feed_url, sample[0].feed_url);
+        assert_eq!(loaded[0].feed_title, sample[0].feed_title);
+        assert_eq!(loaded[0].title, sample[0].title);
+        assert_eq!(loaded[0].link, sample[0].link);
+        assert_eq!(loaded[0].summary, sample[0].summary);
+
+        let _ = fs::remove_dir_all(&dir).await;
     }
 }

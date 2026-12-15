@@ -4,7 +4,7 @@ mod state;
 use crate::feeds_store::{
     add_feed, is_valid_feed_url, load_feed_groups, remove_feed, replace_feed, AddFeedOutcome,
 };
-use crate::fetcher::Article;
+use crate::fetcher::{save_articles_cache, Article};
 use crossterm::{
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute,
@@ -46,6 +46,7 @@ impl Drop for TerminalGuard {
 
 pub async fn run_tui(
     feeds_path: PathBuf,
+    cache_path: PathBuf,
     articles: Arc<RwLock<Vec<Article>>>,
     status_msg: Arc<RwLock<String>>,
     urls: Arc<RwLock<Vec<String>>>,
@@ -367,10 +368,14 @@ pub async fn run_tui(
                                     if let Some(err) = err_msg {
                                         *status_msg.write().await = err;
                                     } else {
-                                        let mut store = articles.write().await;
-                                        store.retain(|a| {
-                                            !to_delete.iter().any(|u| u == a.feed_url.as_ref())
-                                        });
+                                        let snapshot = {
+                                            let mut store = articles.write().await;
+                                            store.retain(|a| {
+                                                !to_delete.iter().any(|u| u == a.feed_url.as_ref())
+                                            });
+                                            store.clone()
+                                        };
+                                        let _ = save_articles_cache(&cache_path, &snapshot).await;
                                         *status_msg.write().await =
                                             format!("Feed eliminado: {}", label);
                                     }

@@ -4,7 +4,7 @@ mod tui;
 
 use chrono::Utc;
 use feeds_store::parse_feeds;
-use fetcher::{Article, FetcherEngine};
+use fetcher::{load_articles_cache, save_articles_cache, Article, FetcherEngine};
 use std::env;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -80,8 +80,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let raw_feeds = fs::read_to_string(&cli.feeds_path).await.unwrap_or_default();
     let initial_urls = parse_feeds(&raw_feeds);
 
+    let cache_path = cli.state_path.with_file_name("articles_cache.tsv");
+    let initial_articles = if cli.headless {
+        Vec::new()
+    } else {
+        let cached = load_articles_cache(&cache_path).await;
+        if cached.is_empty() && cli.state_path.exists() {
+            // Re-bootstrap cache if seen_ids.txt exists from before cache persistence
+            let _ = fs::remove_file(&cli.state_path).await;
+        }
+        cached
+    };
+
     let urls: Arc<RwLock<Vec<String>>> = Arc::new(RwLock::new(initial_urls));
-    let articles: Arc<RwLock<Vec<Article>>> = Arc::new(RwLock::new(Vec::new()));
+    let articles: Arc<RwLock<Vec<Article>>> = Arc::new(RwLock::new(initial_articles));
     let initial_count = urls.read().await.len();
     let status_msg = Arc::new(RwLock::new(format!(
         "Iniciando demonio para {} feeds...",
@@ -97,6 +109,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bg_urls = urls.clone();
     let bg_notify = refresh_notify.clone();
     let bg_dirty = ui_dirty.clone();
+    let bg_cache_path = cache_path.clone();
     let headless = cli.headless;
 
     tokio::spawn(async move {
@@ -163,12 +176,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 bg_dirty.store(true, Ordering::Release);
             }
 
-            let _ = fetch_handle.await;
+            let (_, error_count) = fetch_handle.await.unwrap_or((0, 0));
+
+            if !headless && count > 0 {
+                let snapshot = bg_articles.read().await.clone();
+                let _ = save_articles_cache(&bg_cache_path, &snapshot).await;
+            }
 
             *bg_status.write().await = format!(
-                "[{}] Última revisión: +{} nuevos | Total en RAM: {}",
+                "[{}] Última revisión: +{} nuevos | {} errores | Total en RAM: {}",
                 Utc::now().format("%H:%M:%S"),
                 count,
+                error_count,
                 bg_articles.read().await.len()
             );
             bg_dirty.store(true, Ordering::Release);
@@ -184,6 +203,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         tui::run_tui(
             cli.feeds_path,
+            cache_path,
             articles,
             status_msg,
             urls,
