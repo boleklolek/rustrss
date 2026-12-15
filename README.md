@@ -1,5 +1,11 @@
 # `rustrss`
 
+[![Rust 2021](https://img.shields.io/badge/Rust-2021-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Pure Rust](https://img.shields.io/badge/TLS-rustls%20(Pure%20Rust)-blue)](https://github.com/rustls/rustls)
+[![Tokio](https://img.shields.io/badge/Async-Tokio-000000?logo=rust)](https://tokio.rs/)
+[![Ratatui](https://img.shields.io/badge/TUI-Ratatui-2ea44f)](https://ratatui.rs/)
+[![GitHub last commit](https://img.shields.io/github/last-commit/boleklolek/rustrss)](https://github.com/boleklolek/rustrss)
+
 Lector y demonio RSS / Atom / JSON Feed minimalista en **Rust puro** (cero dependencias C/C++, TLS sobre `rustls`), con interfaz TUI de 3 paneles, árbol de temas, edición de feeds en vivo y sincronización en streaming.
 
 ---
