@@ -1,12 +1,64 @@
 use crate::fetcher::Article;
 use crate::tui::state::{short_feed_label, AppState, FocusPane, InputMode, MarkFilter, TreeNode};
 use ratatui::{
-    layout::{Constraint, Direction, Layout},
+    layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, Paragraph, Wrap},
+    widgets::{
+        Block, BorderType, Borders, Clear, List, ListItem, Paragraph, Scrollbar,
+        ScrollbarOrientation, ScrollbarState, Wrap,
+    },
     Frame,
 };
+use std::collections::HashMap;
+
+pub struct UiMetrics<'a> {
+    pub unread_by_feed: &'a HashMap<&'a str, usize>,
+    pub total_unread: usize,
+    pub total_important: usize,
+    pub total_saved: usize,
+}
+
+fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
+    let popup_layout = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage((100 - percent_y) / 2),
+            Constraint::Percentage(percent_y),
+            Constraint::Percentage((100 - percent_y) / 2),
+        ])
+        .split(r);
+
+    Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage((100 - percent_x) / 2),
+            Constraint::Percentage(percent_x),
+            Constraint::Percentage((100 - percent_x) / 2),
+        ])
+        .split(popup_layout[1])[1]
+}
+
+fn centered_fixed_height(percent_x: u16, height: u16, r: Rect) -> Rect {
+    let v_pad = r.height.saturating_sub(height) / 2;
+    let vertical = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(v_pad),
+            Constraint::Length(height.min(r.height)),
+            Constraint::Min(0),
+        ])
+        .split(r);
+
+    Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage((100 - percent_x) / 2),
+            Constraint::Percentage(percent_x),
+            Constraint::Percentage((100 - percent_x) / 2),
+        ])
+        .split(vertical[1])[1]
+}
 
 pub fn draw_ui(
     f: &mut Frame,
@@ -16,7 +68,9 @@ pub fn draw_ui(
     filtered: &[&Article],
     current_feeds: &[String],
     current_status: &str,
+    metrics: &UiMetrics<'_>,
 ) {
+    let area = f.area();
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -24,89 +78,31 @@ pub fn draw_ui(
             Constraint::Min(10),
             Constraint::Length(1),
         ])
-        .split(f.area());
+        .split(area);
 
     let (top_title, top_text, top_color) = match &state.mode {
         InputMode::Filter => (
             " Filtro en vivo (Enter fijar, Esc limpiar) ".to_string(),
-            state.search_query.as_str(),
+            format!("{}█", state.search_query),
             Color::Yellow,
-        ),
-        InputMode::AddFeed {
-            target_topic: Some(topic),
-            ..
-        } => (
-            format!(
-                " Paso 1/2 - URL RSS (tema '{}', Enter siguiente, Esc cancelar) ",
-                topic
-            ),
-            state.feed_input.as_str(),
-            Color::Yellow,
-        ),
-        InputMode::AddFeed {
-            target_topic: None, ..
-        } => (
-            " Paso 1/2 - URL RSS (Enter siguiente, Esc cancelar) ".to_string(),
-            state.feed_input.as_str(),
-            Color::Yellow,
-        ),
-        InputMode::AddFeedTopic { .. } => (
-            " Paso 2/2 - Tema / Categoría para el árbol (vacío = 'General', Enter guardar, Esc cancelar) "
-                .to_string(),
-            state.feed_input.as_str(),
-            Color::Yellow,
-        ),
-        InputMode::EditFeed { .. } => (
-            " Editar URL RSS en feeds (Enter guardar, Esc cancelar) ".to_string(),
-            state.feed_input.as_str(),
-            Color::Yellow,
-        ),
-        InputMode::RenameTopic { old_topic } => (
-            format!(
-                " Renombrar categoría '{}' (Enter guardar, Esc cancelar) ",
-                old_topic
-            ),
-            state.feed_input.as_str(),
-            Color::Yellow,
-        ),
-        InputMode::MoveFeedTopic { url } => (
-            format!(
-                " Cambiar categoría/tag para '{}' (vacío = 'General', Enter guardar) ",
-                short_feed_label(url)
-            ),
-            state.feed_input.as_str(),
-            Color::Yellow,
-        ),
-        InputMode::ConfirmDeleteFeed { label, .. } => (
-            format!(
-                " ¿Eliminar feed '{}'? ('s'/'y'/Enter confirmar, Esc/'n' cancelar) ",
-                label
-            ),
-            "",
-            Color::Red,
         ),
         InputMode::ManageFeeds => (
-            " Gestor de feeds | 'a' agregar | 'e' editar | 'd' eliminar | 'Esc'/'f' volver "
+            " [Gestor feeds.txt] j/k mover | a agregar | e editar URL | d eliminar | Esc/f/q volver "
                 .to_string(),
-            "",
+            String::new(),
             Color::Green,
         ),
-        InputMode::Help => (
-            " Ayuda — Atajos por zona (Esc / '?' / Enter para volver) ".to_string(),
-            "",
-            Color::Magenta,
-        ),
-        InputMode::Normal => match state.focus {
+        _ => match state.focus {
             FocusPane::Tree => (
-                " [Árbol] j/k mover | Enter/Esp expandir | a agregar | e editar tag | d borrar | Tab artículos | '?' ayuda | q salir "
+                " [Árbol] j/k mover | Enter/Esp expandir | a agregar | e editar tag | d borrar | Tab artículos | '?' ayuda "
                     .to_string(),
-                state.search_query.as_str(),
+                state.search_query.clone(),
                 Color::Cyan,
             ),
             FocusPane::Articles => (
                 " [Artículos] j/k sig | g/G PgUp/PgDn | J/K scroll | o abrir | m leído | i ★ | s ⚑ | v vista | '/' buscar | '?' ayuda "
                     .to_string(),
-                state.search_query.as_str(),
+                state.search_query.clone(),
                 Color::Cyan,
             ),
         },
@@ -115,6 +111,7 @@ pub fn draw_ui(
     let top_box = Paragraph::new(top_text).block(
         Block::default()
             .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
             .title(top_title)
             .border_style(Style::default().fg(top_color)),
     );
@@ -123,45 +120,6 @@ pub fn draw_ui(
     let total_feeds = current_feeds.len();
 
     match state.mode {
-        InputMode::Help => {
-            let help_text = "\
-ZONA: TEMAS / FEEDS (árbol izquierdo)
-  j / ↓ , k / ↑      Moverse por temas y feeds
-  Enter / Espacio    Expandir/colapsar tema o ir a artículos
-  a                  Agregar feed (Paso 1: URL, Paso 2: categoría/tag)
-  e                  Renombrar categoría o cambiar tag del feed
-  d / Supr           Eliminar feed o categoría completa (con confirmación)
-
-ZONA: ARTÍCULOS (centro) Y VISTA PREVIA (derecha)
-  j / ↓ , k / ↑      Siguiente / anterior noticia
-  PgDn / Ctrl+d      Avanzar 10 noticias
-  PgUp / Ctrl+u      Retroceder 10 noticias
-  g / Inicio , G/Fin Ir a la primera / última noticia
-  J / K (Shift)      Scroll abajo / arriba en Vista Previa
-  Enter / o          Abrir en navegador y marcar como leído
-  m / M              Alternar leído-por leer / Marcar todo visible leído
-  i / *              Marcar o desmarcar como Importante (★)
-  s                  Guardar o quitar de Por leer después (⚑)
-  d / Supr           Eliminar el feed del artículo (con confirmación)
-
-GLOBALES Y GESTOR DE FEEDS ('f')
-  Tab / h / l / ←/→  Cambiar foco entre Árbol y Artículos
-  /                  Filtro en vivo por título o fuente (Enter fija, Esc limpia)
-  v                  Ciclar vista (Todos → Por leer → Importantes → Guardados → Leídos)
-  r                  Sincronización manual inmediata
-  f                  Abrir gestor completo de feeds.txt (a agregar, e editar, d borrar)
-  ?                  Mostrar u ocultar esta ayuda
-  q                  Salir";
-            let help = Paragraph::new(help_text)
-                .wrap(Wrap { trim: false })
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .title(" Atajos por zona ")
-                        .border_style(Style::default().fg(Color::Magenta)),
-                );
-            f.render_widget(help, chunks[1]);
-        }
         InputMode::ManageFeeds | InputMode::EditFeed { .. } => {
             let feed_items: Vec<ListItem> = current_feeds
                 .iter()
@@ -181,6 +139,7 @@ GLOBALES Y GESTOR DE FEEDS ('f')
                 .block(
                     Block::default()
                         .borders(Borders::ALL)
+                        .border_type(BorderType::Rounded)
                         .title(format!(" Feeds configurados ({}) ", total_feeds)),
                 )
                 .highlight_style(
@@ -193,23 +152,39 @@ GLOBALES Y GESTOR DE FEEDS ('f')
             f.render_stateful_widget(feeds_list, chunks[1], &mut state.feed_list_state);
         }
         _ => {
+            let constraints = if area.width < 100 {
+                [
+                    Constraint::Percentage(26),
+                    Constraint::Percentage(42),
+                    Constraint::Percentage(32),
+                ]
+            } else {
+                [
+                    Constraint::Percentage(24),
+                    Constraint::Percentage(42),
+                    Constraint::Percentage(34),
+                ]
+            };
+
             let main_chunks = Layout::default()
                 .direction(Direction::Horizontal)
-                .constraints([
-                    Constraint::Percentage(25),
-                    Constraint::Percentage(42),
-                    Constraint::Percentage(33),
-                ])
+                .constraints(constraints)
                 .split(chunks[1]);
 
+            // Left Tree Manager with unread counters
             let tree_items: Vec<ListItem> = tree_nodes
                 .iter()
                 .map(|node| match node {
                     TreeNode::All => ListItem::new(Line::from(vec![
                         Span::styled("★ ", Style::default().fg(Color::Yellow)),
+                        Span::styled("Todos ", Style::default().add_modifier(Modifier::BOLD)),
                         Span::styled(
-                            format!("Todos ({})", total_feeds),
-                            Style::default().add_modifier(Modifier::BOLD),
+                            format!("({})", metrics.total_unread),
+                            Style::default().fg(if metrics.total_unread > 0 {
+                                Color::Yellow
+                            } else {
+                                Color::DarkGray
+                            }),
                         ),
                     ])),
                     TreeNode::Topic {
@@ -218,20 +193,65 @@ GLOBALES Y GESTOR DE FEEDS ('f')
                         expanded,
                     } => {
                         let icon = if *expanded { "▾ " } else { "▸ " };
+                        let topic_unread: usize = state
+                            .feed_groups
+                            .iter()
+                            .find(|g| &g.topic == name)
+                            .map(|g| {
+                                g.feeds
+                                    .iter()
+                                    .filter_map(|u| metrics.unread_by_feed.get(u.as_str()))
+                                    .sum()
+                            })
+                            .unwrap_or(0);
+                        let badge = if topic_unread > 0 {
+                            format!(" ({})", topic_unread)
+                        } else {
+                            format!(" [{}]", count)
+                        };
                         ListItem::new(Line::from(vec![
                             Span::styled(icon, Style::default().fg(Color::Cyan)),
                             Span::styled(
-                                format!("{} ({})", name, count),
+                                name.as_str(),
                                 Style::default()
                                     .fg(Color::Cyan)
                                     .add_modifier(Modifier::BOLD),
                             ),
+                            Span::styled(
+                                badge,
+                                Style::default().fg(if topic_unread > 0 {
+                                    Color::Yellow
+                                } else {
+                                    Color::DarkGray
+                                }),
+                            ),
                         ]))
                     }
-                    TreeNode::Feed { url, .. } => ListItem::new(Line::from(vec![
-                        Span::styled("  ├─ ", Style::default().fg(Color::DarkGray)),
-                        Span::raw(short_feed_label(url)),
-                    ])),
+                    TreeNode::Feed { url, .. } => {
+                        let unread = metrics
+                            .unread_by_feed
+                            .get(url.as_str())
+                            .copied()
+                            .unwrap_or(0);
+                        let mut spans = vec![
+                            Span::styled("  ├─ ", Style::default().fg(Color::DarkGray)),
+                            Span::styled(
+                                short_feed_label(url),
+                                Style::default().fg(if unread > 0 {
+                                    Color::White
+                                } else {
+                                    Color::DarkGray
+                                }),
+                            ),
+                        ];
+                        if unread > 0 {
+                            spans.push(Span::styled(
+                                format!(" ({})", unread),
+                                Style::default().fg(Color::Green),
+                            ));
+                        }
+                        ListItem::new(Line::from(spans))
+                    }
                 })
                 .collect();
 
@@ -244,6 +264,7 @@ GLOBALES Y GESTOR DE FEEDS ('f')
                 .block(
                     Block::default()
                         .borders(Borders::ALL)
+                        .border_type(BorderType::Rounded)
                         .title(" Temas / Feeds ")
                         .border_style(Style::default().fg(tree_border_color)),
                 )
@@ -259,6 +280,7 @@ GLOBALES Y GESTOR DE FEEDS ('f')
                 );
             f.render_stateful_widget(tree_list, main_chunks[0], &mut state.tree_state);
 
+            // Center Articles List + Scrollbar
             let filter_tag = if state.mark_filter == MarkFilter::All {
                 String::new()
             } else {
@@ -334,6 +356,7 @@ GLOBALES Y GESTOR DE FEEDS ('f')
                 .block(
                     Block::default()
                         .borders(Borders::ALL)
+                        .border_type(BorderType::Rounded)
                         .title(articles_title)
                         .border_style(Style::default().fg(articles_border_color)),
                 )
@@ -350,45 +373,283 @@ GLOBALES Y GESTOR DE FEEDS ('f')
 
             f.render_stateful_widget(list, main_chunks[1], &mut state.list_state);
 
-            let detail_text = if let Some(idx) = state.list_state.selected() {
+            if !filtered.is_empty() {
+                let mut sb_state = ScrollbarState::new(filtered.len())
+                    .position(state.list_state.selected().unwrap_or(0));
+                f.render_stateful_widget(
+                    Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                        .begin_symbol(None)
+                        .end_symbol(None),
+                    main_chunks[1],
+                    &mut sb_state,
+                );
+            }
+
+            // Right Styled Preview Pane + Scrollbar
+            let detail_lines: Vec<Line> = if let Some(idx) = state.list_state.selected() {
                 if let Some(art) = filtered.get(idx) {
                     let mark = state.marks.get(&art.id);
-                    let mut flags = Vec::new();
-                    flags.push(if mark.read { "Leído" } else { "Por leer" });
+                    let mut estado_spans = vec![Span::styled(
+                        if mark.read { "✓ Leído" } else { "● Por leer" },
+                        Style::default().fg(if mark.read {
+                            Color::DarkGray
+                        } else {
+                            Color::Green
+                        }),
+                    )];
                     if mark.important {
-                        flags.push("★ Importante");
+                        estado_spans.push(Span::raw("  "));
+                        estado_spans.push(Span::styled(
+                            "★ Importante",
+                            Style::default().fg(Color::Yellow),
+                        ));
                     }
                     if mark.saved {
-                        flags.push("⚑ Guardado");
+                        estado_spans.push(Span::raw("  "));
+                        estado_spans.push(Span::styled(
+                            "⚑ Guardado",
+                            Style::default().fg(Color::Magenta),
+                        ));
                     }
-                    format!(
-                        "FUENTE: {}\nFECHA:  {}\nESTADO: {}\nENLACE: {}\n\n{}",
-                        art.feed_title,
-                        art.published.format("%Y-%m-%d %H:%M UTC"),
-                        flags.join(" | "),
-                        art.link,
-                        art.summary
-                    )
+
+                    let mut lines = vec![
+                        Line::from(Span::styled(
+                            art.title.as_str(),
+                            Style::default()
+                                .fg(Color::White)
+                                .add_modifier(Modifier::BOLD),
+                        )),
+                        Line::from(""),
+                        Line::from(vec![
+                            Span::styled("Fuente: ", Style::default().fg(Color::DarkGray)),
+                            Span::styled(
+                                art.feed_title.as_str(),
+                                Style::default().fg(Color::Green),
+                            ),
+                        ]),
+                        Line::from(vec![
+                            Span::styled("Fecha:  ", Style::default().fg(Color::DarkGray)),
+                            Span::raw(art.published.format("%Y-%m-%d %H:%M UTC").to_string()),
+                        ]),
+                        Line::from({
+                            let mut row = vec![Span::styled(
+                                "Estado: ",
+                                Style::default().fg(Color::DarkGray),
+                            )];
+                            row.extend(estado_spans);
+                            row
+                        }),
+                        Line::from(vec![
+                            Span::styled("Enlace: ", Style::default().fg(Color::DarkGray)),
+                            Span::styled(
+                                art.link.as_str(),
+                                Style::default()
+                                    .fg(Color::Cyan)
+                                    .add_modifier(Modifier::UNDERLINED),
+                            ),
+                        ]),
+                        Line::from(Span::styled(
+                            "────────────────────────────────────────",
+                            Style::default().fg(Color::DarkGray),
+                        )),
+                    ];
+                    if art.summary.is_empty() {
+                        lines.push(Line::from(Span::styled(
+                            "(Sin resumen disponible — presiona 'o' o Enter para abrir en el navegador)",
+                            Style::default().fg(Color::DarkGray),
+                        )));
+                    } else {
+                        lines.push(Line::from(art.summary.as_str()));
+                    }
+                    lines
                 } else {
-                    "Sin resultados para el filtro actual.".to_string()
+                    vec![Line::from("Sin resultados para el filtro actual.")]
                 }
             } else {
-                "Esperando artículos del demonio...".to_string()
+                vec![Line::from("Esperando artículos del demonio...")]
             };
 
-            let detail = Paragraph::new(detail_text)
+            let detail_line_count = detail_lines.len().max(1);
+            let detail = Paragraph::new(detail_lines)
                 .wrap(Wrap { trim: true })
                 .scroll((state.preview_scroll, 0))
                 .block(
                     Block::default()
                         .borders(Borders::ALL)
-                        .title(" Vista Previa (J/K scroll) "),
+                        .border_type(BorderType::Rounded)
+                        .title(" Vista Previa (J/K scroll) ")
+                        .border_style(Style::default().fg(Color::DarkGray)),
                 );
             f.render_widget(detail, main_chunks[2]);
+
+            let mut preview_sb = ScrollbarState::new(detail_line_count)
+                .position(state.preview_scroll as usize);
+            f.render_stateful_widget(
+                Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                    .begin_symbol(None)
+                    .end_symbol(None),
+                main_chunks[2],
+                &mut preview_sb,
+            );
         }
     }
 
+    // Floating Modals
+    match &state.mode {
+        InputMode::Help => {
+            let popup = centered_rect(76, 78, area);
+            f.render_widget(Clear, popup);
+            let help_text = "\
+ZONA: TEMAS / FEEDS (árbol izquierdo)
+  j / ↓ , k / ↑      Moverse por temas y feeds
+  Enter / Espacio    Expandir/colapsar tema o ir a artículos
+  a                  Agregar feed (Paso 1: URL, Paso 2: categoría/tag)
+  e                  Renombrar categoría o cambiar tag del feed
+  d / Supr           Eliminar feed o categoría completa (con confirmación)
+
+ZONA: ARTÍCULOS (centro) Y VISTA PREVIA (derecha)
+  j / ↓ , k / ↑      Siguiente / anterior noticia
+  PgDn / Ctrl+d      Avanzar 10 noticias
+  PgUp / Ctrl+u      Retroceder 10 noticias
+  g / Inicio , G/Fin Ir a la primera / última noticia
+  J / K (Shift)      Scroll abajo / arriba en Vista Previa (o rueda del ratón)
+  Enter / o          Abrir en navegador y marcar como leído
+  m / M              Alternar leído-por leer / Marcar todo visible leído
+  i / *              Marcar o desmarcar como Importante (★)
+  s                  Guardar o quitar de Por leer después (⚑)
+  d / Supr           Eliminar el feed del artículo (con confirmación)
+
+GLOBALES Y GESTOR DE FEEDS ('f')
+  Tab / h / l / ←/→  Cambiar foco entre Árbol y Artículos (o clic con ratón)
+  /                  Filtro en vivo por título o fuente (Enter fija, Esc limpia)
+  v                  Ciclar vista (Todos → Por leer → Importantes → Guardados → Leídos)
+  r                  Sincronización manual inmediata
+  f                  Abrir gestor completo de feeds.txt (a agregar, e editar, d borrar)
+  ?                  Mostrar u ocultar esta ayuda
+  q                  Salir";
+            let help = Paragraph::new(help_text)
+                .wrap(Wrap { trim: false })
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_type(BorderType::Rounded)
+                        .title(" Ayuda — Atajos por zona (Esc / '?' / Enter para cerrar) ")
+                        .border_style(Style::default().fg(Color::Magenta)),
+                );
+            f.render_widget(help, popup);
+        }
+        InputMode::ConfirmDeleteFeed { label, .. } => {
+            let popup = centered_fixed_height(64, 5, area);
+            f.render_widget(Clear, popup);
+            let msg = Paragraph::new(vec![
+                Line::from(Span::styled(
+                    format!("¿Eliminar '{}'?", label),
+                    Style::default().add_modifier(Modifier::BOLD),
+                )),
+                Line::from(Span::styled(
+                    "Presiona 's' / 'y' / Enter para confirmar, o Esc / 'n' para cancelar.",
+                    Style::default().fg(Color::Yellow),
+                )),
+            ])
+            .wrap(Wrap { trim: true })
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .title(" Confirmar eliminación ")
+                    .border_style(Style::default().fg(Color::Red)),
+            );
+            f.render_widget(msg, popup);
+        }
+        InputMode::AddFeed { target_topic, .. } => {
+            let popup = centered_fixed_height(68, 4, area);
+            f.render_widget(Clear, popup);
+            let title = match target_topic {
+                Some(t) => format!(" Paso 1/2 — URL RSS (tema '{}') ", t),
+                None => " Paso 1/2 — URL RSS ".to_string(),
+            };
+            let input = Paragraph::new(format!("{}█", state.feed_input)).block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .title(title)
+                    .border_style(Style::default().fg(Color::Yellow)),
+            );
+            f.render_widget(input, popup);
+        }
+        InputMode::AddFeedTopic { .. } => {
+            let popup = centered_fixed_height(68, 4, area);
+            f.render_widget(Clear, popup);
+            let input = Paragraph::new(format!("{}█", state.feed_input)).block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .title(" Paso 2/2 — Tema / Categoría (vacío = 'General', Enter guardar) ")
+                    .border_style(Style::default().fg(Color::Yellow)),
+            );
+            f.render_widget(input, popup);
+        }
+        InputMode::EditFeed { .. } => {
+            let popup = centered_fixed_height(68, 4, area);
+            f.render_widget(Clear, popup);
+            let input = Paragraph::new(format!("{}█", state.feed_input)).block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .title(" Editar URL RSS (Enter guardar, Esc cancelar) ")
+                    .border_style(Style::default().fg(Color::Yellow)),
+            );
+            f.render_widget(input, popup);
+        }
+        InputMode::RenameTopic { old_topic } => {
+            let popup = centered_fixed_height(64, 4, area);
+            f.render_widget(Clear, popup);
+            let input = Paragraph::new(format!("{}█", state.feed_input)).block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .title(format!(" Renombrar categoría '{}' ", old_topic))
+                    .border_style(Style::default().fg(Color::Yellow)),
+            );
+            f.render_widget(input, popup);
+        }
+        InputMode::MoveFeedTopic { url } => {
+            let popup = centered_fixed_height(64, 4, area);
+            f.render_widget(Clear, popup);
+            let input = Paragraph::new(format!("{}█", state.feed_input)).block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .title(format!(" Categoría para '{}' ", short_feed_label(url)))
+                    .border_style(Style::default().fg(Color::Yellow)),
+            );
+            f.render_widget(input, popup);
+        }
+        _ => {}
+    }
+
+    // Bottom status bar (left: sync/feedback, right: counters)
+    let right_pill = format!(
+        " Por leer: {} | ★ {} | ⚑ {} ",
+        metrics.total_unread, metrics.total_important, metrics.total_saved
+    );
+    let bottom_chunks = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Min(10),
+            Constraint::Length(right_pill.chars().count() as u16 + 1),
+        ])
+        .split(chunks[2]);
+
     let status_bar = Paragraph::new(current_status)
         .style(Style::default().bg(Color::DarkGray).fg(Color::White));
-    f.render_widget(status_bar, chunks[2]);
+    f.render_widget(status_bar, bottom_chunks[0]);
+
+    let counters_bar = Paragraph::new(right_pill).style(
+        Style::default()
+            .bg(Color::Blue)
+            .fg(Color::White)
+            .add_modifier(Modifier::BOLD),
+    );
+    f.render_widget(counters_bar, bottom_chunks[1]);
 }

@@ -8,16 +8,20 @@ use crate::feeds_store::{
 use crate::fetcher::{save_articles_cache, Article};
 use crate::marks::MarksStore;
 use crossterm::{
-    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    event::{
+        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
+        MouseButton, MouseEventKind,
+    },
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use ratatui::{backend::CrosstermBackend, Terminal};
-use render::draw_ui;
+use render::{draw_ui, UiMetrics};
 use state::{
     build_tree_nodes, clamp_selection, move_selection, open_in_browser, AppState, FocusPane,
     InputMode, TreeNode,
 };
+use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,7 +35,7 @@ impl TerminalGuard {
     fn enter() -> io::Result<Terminal<CrosstermBackend<io::Stdout>>> {
         enable_raw_mode()?;
         let mut stdout = io::stdout();
-        execute!(stdout, EnterAlternateScreen)?;
+        execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
         let backend = CrosstermBackend::new(stdout);
         Terminal::new(backend)
     }
@@ -41,7 +45,7 @@ impl Drop for TerminalGuard {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
         let mut stdout = io::stdout();
-        let _ = execute!(stdout, LeaveAlternateScreen);
+        let _ = execute!(stdout, DisableMouseCapture, LeaveAlternateScreen);
         let _ = crossterm::execute!(stdout, crossterm::cursor::Show);
     }
 }
@@ -144,6 +148,32 @@ pub async fn run_tui(
         clamp_selection(&mut state.feed_list_state, total_feeds);
 
         if dirty {
+            let mut unread_by_feed: HashMap<&str, usize> = HashMap::new();
+            let mut total_unread = 0usize;
+            let mut total_important = 0usize;
+            let mut total_saved = 0usize;
+
+            for art in all_articles.iter() {
+                let mark = state.marks.get(&art.id);
+                if !mark.read {
+                    total_unread += 1;
+                    *unread_by_feed.entry(art.feed_url.as_ref()).or_insert(0) += 1;
+                }
+                if mark.important {
+                    total_important += 1;
+                }
+                if mark.saved {
+                    total_saved += 1;
+                }
+            }
+
+            let metrics = UiMetrics {
+                unread_by_feed: &unread_by_feed,
+                total_unread,
+                total_important,
+                total_saved,
+            };
+
             let current_status = status_msg.read().await.clone();
             terminal.draw(|f| {
                 draw_ui(
@@ -154,17 +184,60 @@ pub async fn run_tui(
                     &filtered,
                     &current_feeds,
                     &current_status,
+                    &metrics,
                 );
             })?;
             dirty = false;
         }
 
+        let term_width = terminal.size().map(|s| s.width).unwrap_or(120);
         drop(all_articles);
 
         if event::poll(Duration::from_millis(80))? {
             match event::read()? {
                 Event::Resize(_, _) => {
                     dirty = true;
+                }
+                Event::Mouse(mouse) if matches!(state.mode, InputMode::Normal) => {
+                    let left_edge = term_width / 4;
+                    let mid_edge = (term_width * 67) / 100;
+                    match mouse.kind {
+                        MouseEventKind::ScrollDown => {
+                            dirty = true;
+                            if mouse.column < left_edge {
+                                move_selection(&mut state.tree_state, 1, tree_nodes.len());
+                                state.list_state.select(Some(0));
+                                state.preview_scroll = 0;
+                            } else if mouse.column < mid_edge {
+                                move_selection(&mut state.list_state, 1, total_items);
+                                state.preview_scroll = 0;
+                            } else {
+                                state.preview_scroll = state.preview_scroll.saturating_add(2);
+                            }
+                        }
+                        MouseEventKind::ScrollUp => {
+                            dirty = true;
+                            if mouse.column < left_edge {
+                                move_selection(&mut state.tree_state, -1, tree_nodes.len());
+                                state.list_state.select(Some(0));
+                                state.preview_scroll = 0;
+                            } else if mouse.column < mid_edge {
+                                move_selection(&mut state.list_state, -1, total_items);
+                                state.preview_scroll = 0;
+                            } else {
+                                state.preview_scroll = state.preview_scroll.saturating_sub(2);
+                            }
+                        }
+                        MouseEventKind::Down(MouseButton::Left) => {
+                            dirty = true;
+                            if mouse.column < left_edge {
+                                state.focus = FocusPane::Tree;
+                            } else if mouse.column < mid_edge {
+                                state.focus = FocusPane::Articles;
+                            }
+                        }
+                        _ => {}
+                    }
                 }
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
                     dirty = true;
