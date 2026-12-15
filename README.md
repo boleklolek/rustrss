@@ -47,7 +47,7 @@ https://hnrss.org/frontpage
 ```
 
 > [!TIP]
-> **Gestión 100% en vivo desde la TUI:** **También puedes agregar, editar y eliminar feeds directamente dentro de la interfaz TUI sin necesidad de editar el archivo manualmente ni reiniciar.** Usa `a` para agregar al instante (incluso dentro del tema seleccionado) o `f` para abrir el gestor completo de `feeds.txt`.
+> **Gestión 100% en vivo desde la TUI:** **También puedes agregar, editar y eliminar feeds directamente dentro de la interfaz TUI sin necesidad de editar el archivo manualmente ni reiniciar.** Usa `a` para agregar en 2 pasos (1: URL, 2: tema/categoría para el árbol, creando `# Tema` automáticamente si es nuevo) o `f` para abrir el gestor completo de `feeds.txt`.
 
 ---
 
@@ -71,6 +71,13 @@ Imprime los artículos nuevos conforme llegan en streaming a la salida estándar
 ```bash
 ./target/release/rss_daemon --headless
 ./target/release/rss_daemon --headless --filter rust linux
+```
+
+### 4. Rutas personalizadas (`--feeds` y `--state`)
+Por defecto usa `feeds.txt` y `seen_ids.txt` en el directorio actual. Puedes especificar rutas personalizadas:
+
+```bash
+./target/release/rss_daemon --feeds ~/.config/rustrss/feeds.txt --state ~/.local/state/rustrss/seen_ids.txt
 ```
 
 ---
@@ -112,7 +119,7 @@ La pantalla se divide en **3 paneles**:
 | :--- | :--- |
 | `j` / `↓` y `k` / `↑` | Subir o bajar por el árbol |
 | `Enter` / `Espacio` | Expandir/colapsar un tema o saltar a los artículos del nodo seleccionado |
-| `a` | Agregar un feed dentro del tema seleccionado |
+| `a` | Agregar un feed dentro del tema seleccionado (o asignarle uno nuevo) |
 | `d` / `Supr` | Eliminar el feed seleccionado de `feeds.txt` |
 
 ### Gestor de `feeds.txt` (tecla `f`)
