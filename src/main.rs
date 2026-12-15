@@ -3,6 +3,7 @@ mod fetcher;
 mod marks;
 mod tui;
 mod updater;
+mod web_gui;
 
 use chrono::Utc;
 use feeds_store::parse_feeds;
@@ -19,6 +20,8 @@ use tokio::time::interval;
 #[derive(Debug, PartialEq, Eq)]
 struct CliConfig {
     headless: bool,
+    gui: bool,
+    port: u16,
     show_version: bool,
     check_update: bool,
     run_update: bool,
@@ -29,6 +32,8 @@ struct CliConfig {
 
 fn parse_cli_args(args: &[String]) -> CliConfig {
     let mut headless = false;
+    let mut gui = false;
+    let mut port: u16 = 7878;
     let mut show_version = false;
     let mut check_update = false;
     let mut run_update = false;
@@ -42,6 +47,23 @@ fn parse_cli_args(args: &[String]) -> CliConfig {
             "--headless" | "-c" => {
                 headless = true;
                 i += 1;
+            }
+            "--gui" | "-g" | "--web" => {
+                gui = true;
+                i += 1;
+            }
+            "--tui" => {
+                gui = false;
+                headless = false;
+                i += 1;
+            }
+            "--port" => {
+                if i + 1 < args.len() {
+                    port = args[i + 1].parse().unwrap_or(7878);
+                    i += 2;
+                } else {
+                    i += 1;
+                }
             }
             "--version" | "-V" => {
                 show_version = true;
@@ -86,6 +108,8 @@ fn parse_cli_args(args: &[String]) -> CliConfig {
 
     CliConfig {
         headless,
+        gui,
+        port,
         show_version,
         check_update,
         run_update,
@@ -281,6 +305,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             initial_count
         );
         tokio::signal::ctrl_c().await?;
+    } else if cli.gui {
+        web_gui::run_web_gui(
+            cli.port,
+            cli.feeds_path,
+            cache_path,
+            marks_path,
+            articles,
+            status_msg,
+            urls,
+            refresh_notify,
+        )
+        .await?;
     } else {
         tui::run_tui(
             cli.feeds_path,
@@ -336,5 +372,13 @@ mod tests {
         assert!(ucfg.check_update);
         assert!(ucfg.run_update);
         assert!(ucfg.show_version);
+
+        let gui_args: Vec<String> = vec!["rss_daemon", "--gui", "--port", "9090"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let gcfg = parse_cli_args(&gui_args);
+        assert!(gcfg.gui);
+        assert_eq!(gcfg.port, 9090);
     }
 }

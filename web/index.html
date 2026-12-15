@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>rustrss — Lector RSS</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <strong>rustrss</strong>
+      <span id="versionBadge" class="badge">v0.1.0</span>
+    </div>
+
+    <div class="toolbar-controls">
+      <input id="searchInput" type="search" placeholder="Filtrar artículos (/)..." aria-label="Filtrar artículos">
+      <select id="viewSelect" aria-label="Filtro de estado">
+        <option value="all">Todos</option>
+        <option value="unread">Por leer</option>
+        <option value="important">Importantes ★</option>
+        <option value="saved">Guardados ⚑</option>
+        <option value="read">Leídos ✓</option>
+      </select>
+      <button id="addFeedBtn" type="button" class="primary">+ Agregar feed</button>
+      <button id="markAllBtn" type="button">Marcar todo leído</button>
+      <button id="syncBtn" type="button">Sincronizar</button>
+      <button id="helpBtn" type="button" aria-label="Atajos de teclado">?</button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <aside class="pane pane-tree" aria-label="Temas y Feeds">
+      <div class="pane-header">
+        <span>Temas / Feeds</span>
+      </div>
+      <div id="treeContainer" class="scroller"></div>
+    </aside>
+
+    <main class="pane pane-articles" aria-label="Artículos">
+      <div class="pane-header">
+        <span id="articlesHeading">Artículos (0)</span>
+      </div>
+      <div id="articlesContainer" class="scroller"></div>
+    </main>
+
+    <section class="pane pane-preview" aria-label="Vista Previa">
+      <div class="pane-header">
+        <span>Vista Previa</span>
+      </div>
+      <div id="previewContainer" class="scroller preview-body">
+        <p class="muted">Selecciona un artículo para leer su resumen.</p>
+      </div>
+    </section>
+  </div>
+
+  <footer class="statusbar">
+    <span id="statusText">Iniciando...</span>
+    <span id="countersPill" class="counters-pill">Por leer: 0 | ★ 0 | ⚑ 0</span>
+  </footer>
+
+  <dialog id="addFeedDialog" closedby="any" aria-labelledby="addFeedTitle">
+    <form id="addFeedForm" method="dialog">
+      <h2 id="addFeedTitle">Agregar Feed RSS</h2>
+      <label>
+        URL del feed (RSS / Atom / JSON Feed)
+        <input id="feedUrlInput" type="url" required placeholder="https://ejemplo.com/feed.xml">
+      </label>
+      <label>
+        Tema / Categoría
+        <input id="feedTopicInput" type="text" placeholder="General">
+      </label>
+      <div class="dialog-actions">
+        <button type="button" id="cancelAddFeed">Cancelar</button>
+        <button type="submit" class="primary">Guardar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="topicDialog" closedby="any" aria-labelledby="topicDialogTitle">
+    <form id="topicForm" method="dialog">
+      <h2 id="topicDialogTitle">Editar Categoría</h2>
+      <label>
+        <span id="topicLabelText">Nombre de la categoría</span>
+        <input id="topicNameInput" type="text" required placeholder="General">
+      </label>
+      <div class="dialog-actions">
+        <button type="button" id="cancelTopic">Cancelar</button>
+        <button type="submit" class="primary">Guardar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="helpDialog" closedby="any" aria-labelledby="helpDialogTitle">
+    <div class="help-content">
+      <h2 id="helpDialogTitle">Atajos de teclado</h2>
+      <ul>
+        <li><kbd>j</kbd> / <kbd>k</kbd> — Siguiente / anterior artículo</li>
+        <li><kbd>o</kbd> / <kbd>Enter</kbd> — Abrir artículo en nueva pestaña y marcar leído</li>
+        <li><kbd>m</kbd> — Alternar Leído / Por leer</li>
+        <li><kbd>i</kbd> — Alternar Importante (★)</li>
+        <li><kbd>s</kbd> — Alternar Guardado / Por leer después (⚑)</li>
+        <li><kbd>/</kbd> — Enfocar buscador</li>
+        <li><kbd>r</kbd> — Sincronizar feeds</li>
+        <li><kbd>?</kbd> — Mostrar / cerrar esta ayuda</li>
+      </ul>
+      <div class="dialog-actions">
+        <button type="button" id="closeHelp" class="primary">Cerrar</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="/app.js"></script>
+</body>
+</html>

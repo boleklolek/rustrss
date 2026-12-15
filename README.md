@@ -53,9 +53,17 @@ https://hnrss.org/frontpage
 
 ## Modos de ejecución y filtrado
 
-### 1. Modo TUI interactivo (por defecto)
+### 1. Modo TUI interactivo (por defecto, o `--tui`)
 ```bash
 ./target/release/rss_daemon
+```
+
+### 2. Modo GUI Web local (`--gui` / `-g` y `--port`)
+Levanta una interfaz web local (HTML + CSS + JS embebidos en el binario, sin Node.js ni dependencias C/C++) en `http://127.0.0.1:7878` y abre automáticamente tu navegador:
+
+```bash
+./target/release/rss_daemon --gui
+./target/release/rss_daemon --gui --port 8080
 ```
 
 ### 2. Pre-filtrado por palabras clave (`--filter` / `-f`)
