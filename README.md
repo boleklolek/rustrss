@@ -40,7 +40,8 @@ https://this-week-in-rust.org/rss.xml
 https://hnrss.org/frontpage
 ```
 
-También puedes agregar, editar y eliminar feeds directamente dentro de la interfaz TUI sin necesidad de editar el archivo manualmente ni reiniciar.
+> [!TIP]
+> **Gestión 100% en vivo desde la TUI:** **También puedes agregar, editar y eliminar feeds directamente dentro de la interfaz TUI sin necesidad de editar el archivo manualmente ni reiniciar.** Usa `a` para agregar al instante (incluso dentro del tema seleccionado) o `f` para abrir el gestor completo de `feeds.txt`.
 
 ---
 
