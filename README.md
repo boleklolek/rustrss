@@ -88,7 +88,7 @@ La pantalla se divide en **3 paneles**:
 | :--- | :--- |
 | `Tab` / `h` / `l` / `←` / `→` | Cambiar el foco entre **Temas / Feeds** y **Artículos** |
 | `/` | Activar filtro en vivo por título o fuente (`Enter` fija, `Esc` limpia) |
-| `a` | Agregar una nueva URL RSS a `feeds.txt` (bajo el tema seleccionado si estás en uno) |
+| `a` | Agregar una nueva URL RSS en 2 pasos (1: URL, 2: tema/categoría para el árbol) |
 | `f` | Abrir el gestor completo de `feeds.txt` |
 | `r` | Forzar sincronización manual inmediata |
 | `q` | Salir |

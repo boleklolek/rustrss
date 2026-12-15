@@ -11,6 +11,10 @@ pub enum InputMode {
         return_to_manage: bool,
         target_topic: Option<String>,
     },
+    AddFeedTopic {
+        url: String,
+        return_to_manage: bool,
+    },
     EditFeed {
         index: usize,
     },

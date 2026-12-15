@@ -37,7 +37,7 @@ pub fn draw_ui(
             ..
         } => (
             format!(
-                " Agregar URL RSS en '{}' (Enter guardar, Esc cancelar) ",
+                " Paso 1/2 - URL RSS (tema '{}', Enter siguiente, Esc cancelar) ",
                 topic
             ),
             state.feed_input.as_str(),
@@ -46,7 +46,13 @@ pub fn draw_ui(
         InputMode::AddFeed {
             target_topic: None, ..
         } => (
-            " Agregar URL RSS a feeds (Enter guardar, Esc cancelar) ".to_string(),
+            " Paso 1/2 - URL RSS (Enter siguiente, Esc cancelar) ".to_string(),
+            state.feed_input.as_str(),
+            Color::Yellow,
+        ),
+        InputMode::AddFeedTopic { .. } => (
+            " Paso 2/2 - Tema / Categoría para el árbol (vacío = 'General', Enter guardar, Esc cancelar) "
+                .to_string(),
             state.feed_input.as_str(),
             Color::Yellow,
         ),

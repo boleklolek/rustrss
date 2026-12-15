@@ -115,7 +115,7 @@ pub async fn add_feed(
     }
 
     update_feeds_file(path, urls, groups, |mut content| {
-        if let Some(topic) = target_topic {
+        if let Some(topic) = target_topic.map(str::trim).filter(|t| !t.is_empty()) {
             let mut lines: Vec<String> = content.lines().map(String::from).collect();
             let mut insert_idx = None;
             let mut in_target = false;
@@ -140,6 +140,15 @@ pub async fn add_feed(
                 lines.push(clean.clone());
                 return format!("{}\n", lines.join("\n"));
             }
+
+            if !content.is_empty() && !content.ends_with('\n') {
+                content.push('\n');
+            }
+            if !content.is_empty() {
+                content.push('\n');
+            }
+            content.push_str(&format!("# {}\n{}\n", topic, clean));
+            return content;
         }
 
         if !content.is_empty() && !content.ends_with('\n') {
@@ -317,6 +326,22 @@ https://hnrss.org/frontpage
             .await
             .unwrap();
         assert_eq!(urls.read().await.len(), 1);
+
+        assert_eq!(
+            add_feed(
+                &file,
+                "https://lwn.net/headlines/rss",
+                Some("Linux"),
+                &urls,
+                &mut groups
+            )
+            .await
+            .unwrap(),
+            AddFeedOutcome::Added
+        );
+        assert!(groups
+            .iter()
+            .any(|g| g.topic == "Linux" && g.feeds == vec!["https://lwn.net/headlines/rss"]));
 
         let _ = fs::remove_dir_all(&dir).await;
     }

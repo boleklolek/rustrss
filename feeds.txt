@@ -4,3 +4,4 @@ https://this-week-in-rust.org/rss.xml
 
 # Tech & News
 https://hnrss.org/frontpage
+https://pubs.acs.org/rss/jctcce/asap.xml

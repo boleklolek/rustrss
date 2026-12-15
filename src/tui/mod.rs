@@ -2,7 +2,7 @@ mod render;
 mod state;
 
 use crate::feeds_store::{
-    add_feed, load_feed_groups, remove_feed, replace_feed, AddFeedOutcome,
+    add_feed, is_valid_feed_url, load_feed_groups, remove_feed, replace_feed, AddFeedOutcome,
 };
 use crate::fetcher::Article;
 use crossterm::{
@@ -169,34 +169,93 @@ pub async fn run_tui(
                             let topic_clone = target_topic.clone();
                             match key.code {
                                 KeyCode::Enter => {
+                                    let clean_url = state.feed_input.trim().to_string();
+                                    if clean_url.is_empty() {
+                                        *status_msg.write().await =
+                                            "URL vacía, operación cancelada.".to_string();
+                                        state.feed_input.clear();
+                                        state.mode = if return_to_manage {
+                                            InputMode::ManageFeeds
+                                        } else {
+                                            InputMode::Normal
+                                        };
+                                    } else if !is_valid_feed_url(&clean_url) {
+                                        *status_msg.write().await =
+                                            "URL inválida (debe iniciar con http:// o https://)."
+                                                .to_string();
+                                    } else if current_feeds.iter().any(|u| u == &clean_url) {
+                                        *status_msg.write().await =
+                                            "Ese feed ya existe en feeds.txt.".to_string();
+                                        state.feed_input.clear();
+                                        state.mode = if return_to_manage {
+                                            InputMode::ManageFeeds
+                                        } else {
+                                            InputMode::Normal
+                                        };
+                                    } else {
+                                        state.feed_input = topic_clone.unwrap_or_default();
+                                        state.mode = InputMode::AddFeedTopic {
+                                            url: clean_url,
+                                            return_to_manage,
+                                        };
+                                    }
+                                }
+                                KeyCode::Esc => {
+                                    state.feed_input.clear();
+                                    state.mode = if return_to_manage {
+                                        InputMode::ManageFeeds
+                                    } else {
+                                        InputMode::Normal
+                                    };
+                                }
+                                KeyCode::Backspace => {
+                                    state.feed_input.pop();
+                                }
+                                KeyCode::Char(c) => {
+                                    state.feed_input.push(c);
+                                }
+                                _ => {}
+                            }
+                        }
+                        InputMode::AddFeedTopic {
+                            ref url,
+                            return_to_manage,
+                        } => {
+                            let url_clone = url.clone();
+                            match key.code {
+                                KeyCode::Enter => {
+                                    let topic_trimmed = state.feed_input.trim().to_string();
+                                    let topic_arg = if topic_trimmed.is_empty() {
+                                        Some("General")
+                                    } else {
+                                        Some(topic_trimmed.as_str())
+                                    };
                                     match add_feed(
                                         &feeds_path,
-                                        &state.feed_input,
-                                        topic_clone.as_deref(),
+                                        &url_clone,
+                                        topic_arg,
                                         &urls,
                                         &mut state.feed_groups,
                                     )
                                     .await
                                     {
                                         Ok(AddFeedOutcome::Added) => {
+                                            let topic_name = topic_arg.unwrap_or("General");
+                                            state.collapsed_topics.remove(topic_name);
                                             *status_msg.write().await = format!(
-                                                "Feed agregado: {}",
-                                                state.feed_input.trim()
+                                                "Feed agregado en '{}': {}",
+                                                topic_name,
+                                                url_clone
                                             );
                                             refresh_notify.notify_one();
-                                        }
-                                        Ok(AddFeedOutcome::Empty) => {
-                                            *status_msg.write().await =
-                                                "URL vacía, operación cancelada.".to_string();
-                                        }
-                                        Ok(AddFeedOutcome::InvalidUrl) => {
-                                            *status_msg.write().await =
-                                                "URL inválida (debe iniciar con http:// o https://)."
-                                                    .to_string();
                                         }
                                         Ok(AddFeedOutcome::Duplicate) => {
                                             *status_msg.write().await =
                                                 "Ese feed ya existe en feeds.txt.".to_string();
+                                        }
+                                        Ok(AddFeedOutcome::Empty | AddFeedOutcome::InvalidUrl) => {
+                                            *status_msg.write().await =
+                                                "URL inválida, operación cancelada.".to_string();
                                         }
                                         Err(e) => {
                                             *status_msg.write().await =
