@@ -91,12 +91,25 @@ pub fn draw_ui(
             "",
             Color::Green,
         ),
-        InputMode::Normal => (
-            " j/k sig | Tab panel | 'm' leído | 'i' imp | 's' guardar | 'v' vista | 'M' todo leído | 'o' abrir | 'q' salir "
-                .to_string(),
-            state.search_query.as_str(),
-            Color::Cyan,
+        InputMode::Help => (
+            " Ayuda — Atajos por zona (Esc / '?' / Enter para volver) ".to_string(),
+            "",
+            Color::Magenta,
         ),
+        InputMode::Normal => match state.focus {
+            FocusPane::Tree => (
+                " [Árbol] j/k mover | Enter/Esp expandir | a agregar | e editar tag | d borrar | Tab artículos | '?' ayuda | q salir "
+                    .to_string(),
+                state.search_query.as_str(),
+                Color::Cyan,
+            ),
+            FocusPane::Articles => (
+                " [Artículos] j/k sig | g/G PgUp/PgDn | J/K scroll | o abrir | m leído | i ★ | s ⚑ | v vista | '/' buscar | '?' ayuda "
+                    .to_string(),
+                state.search_query.as_str(),
+                Color::Cyan,
+            ),
+        },
     };
 
     let top_box = Paragraph::new(top_text).block(
@@ -110,6 +123,45 @@ pub fn draw_ui(
     let total_feeds = current_feeds.len();
 
     match state.mode {
+        InputMode::Help => {
+            let help_text = "\
+ZONA: TEMAS / FEEDS (árbol izquierdo)
+  j / ↓ , k / ↑      Moverse por temas y feeds
+  Enter / Espacio    Expandir/colapsar tema o ir a artículos
+  a                  Agregar feed (Paso 1: URL, Paso 2: categoría/tag)
+  e                  Renombrar categoría o cambiar tag del feed
+  d / Supr           Eliminar feed o categoría completa (con confirmación)
+
+ZONA: ARTÍCULOS (centro) Y VISTA PREVIA (derecha)
+  j / ↓ , k / ↑      Siguiente / anterior noticia
+  PgDn / Ctrl+d      Avanzar 10 noticias
+  PgUp / Ctrl+u      Retroceder 10 noticias
+  g / Inicio , G/Fin Ir a la primera / última noticia
+  J / K (Shift)      Scroll abajo / arriba en Vista Previa
+  Enter / o          Abrir en navegador y marcar como leído
+  m / M              Alternar leído-por leer / Marcar todo visible leído
+  i / *              Marcar o desmarcar como Importante (★)
+  s                  Guardar o quitar de Por leer después (⚑)
+  d / Supr           Eliminar el feed del artículo (con confirmación)
+
+GLOBALES Y GESTOR DE FEEDS ('f')
+  Tab / h / l / ←/→  Cambiar foco entre Árbol y Artículos
+  /                  Filtro en vivo por título o fuente (Enter fija, Esc limpia)
+  v                  Ciclar vista (Todos → Por leer → Importantes → Guardados → Leídos)
+  r                  Sincronización manual inmediata
+  f                  Abrir gestor completo de feeds.txt (a agregar, e editar, d borrar)
+  ?                  Mostrar u ocultar esta ayuda
+  q                  Salir";
+            let help = Paragraph::new(help_text)
+                .wrap(Wrap { trim: false })
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .title(" Atajos por zona ")
+                        .border_style(Style::default().fg(Color::Magenta)),
+                );
+            f.render_widget(help, chunks[1]);
+        }
         InputMode::ManageFeeds | InputMode::EditFeed { .. } => {
             let feed_items: Vec<ListItem> = current_feeds
                 .iter()

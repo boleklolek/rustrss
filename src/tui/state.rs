@@ -71,6 +71,7 @@ pub enum InputMode {
         label: String,
         return_to_manage: bool,
     },
+    Help,
 }
 
 #[derive(PartialEq, Eq)]

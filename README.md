@@ -108,6 +108,7 @@ La pantalla se divide en **3 paneles**:
 | `f` | Abrir el gestor completo de `feeds.txt` |
 | `r` | Forzar sincronización manual inmediata |
 | `v` | Cambiar filtro de estado (`Todos` → `Por leer` → `Importantes` → `Guardados` → `Leídos`) |
+| `?` | Mostrar/ocultar la ayuda con los atajos de cada zona |
 | `q` | Salir |
 
 ### Navegación en **Artículos**

@@ -547,8 +547,18 @@ pub async fn run_tui(
                             }
                             _ => {}
                         },
+                        InputMode::Help => match key.code {
+                            KeyCode::Esc
+                            | KeyCode::Enter
+                            | KeyCode::Char('?')
+                            | KeyCode::Char('q') => {
+                                state.mode = InputMode::Normal;
+                            }
+                            _ => {}
+                        },
                         InputMode::Normal => match key.code {
                             KeyCode::Char('q') => break,
+                            KeyCode::Char('?') => state.mode = InputMode::Help,
                             KeyCode::Tab => {
                                 state.focus = match state.focus {
                                     FocusPane::Tree => FocusPane::Articles,
