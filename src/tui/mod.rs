@@ -532,6 +532,12 @@ pub async fn run_tui(
                                                 format!("Abriendo: {}", url);
                                         }
                                     }
+                                    KeyCode::Char('d')
+                                        if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                                    {
+                                        move_selection(&mut state.list_state, 10, total_items);
+                                        state.preview_scroll = 0;
+                                    }
                                     KeyCode::Char('d') | KeyCode::Delete => {
                                         if let Some((feed_url, feed_title)) =
                                             &selected_article_feed
@@ -557,12 +563,6 @@ pub async fn run_tui(
                                     }
                                     KeyCode::PageUp => {
                                         move_selection(&mut state.list_state, -10, total_items);
-                                        state.preview_scroll = 0;
-                                    }
-                                    KeyCode::Char('d')
-                                        if key.modifiers.contains(KeyModifiers::CONTROL) =>
-                                    {
-                                        move_selection(&mut state.list_state, 10, total_items);
                                         state.preview_scroll = 0;
                                     }
                                     KeyCode::Char('u')
