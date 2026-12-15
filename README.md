@@ -1,24 +1,35 @@
-# `rss_daemon`
+# `rustrss`
 
-Lector y demonio RSS/Atom/JSON Feed minimalista en Rust puro, con modo TUI interactivo y modo consola (`--headless`).
+Lector y demonio RSS / Atom / JSON Feed minimalista en **Rust puro** (cero dependencias C/C++, TLS sobre `rustls`), con interfaz TUI de 3 paneles, árbol de temas, edición de feeds en vivo y sincronización en streaming.
 
 ---
 
-## Requisitos y compilación
+## Características principales
 
-Compila el binario optimizado en modo release:
+- **100% Pure Rust:** Sin enlaces FFI ni dependencias del sistema (`openssl-sys`, `sqlite`, etc.).
+- **Descarga concurrente en streaming:** Hasta **20 conexiones simultáneas** (`tokio::sync::Semaphore`) con `JoinSet` y `mpsc` para mostrar las noticias en cuanto responde cada feed, sin esperar a los servidores lentos (timeouts de `3s` conexión / `6s` total).
+- **Caché HTTP:** Respeta cabeceras `ETag` e `If-Modified-Since` (`304 Not Modified`) para ahorrar ancho de banda.
+- **Tree Manager lateral:** Agrupa tus feeds por temas/categorías desde [feeds.txt](feeds.txt) y filtra artículos por tema o feed individual.
+- **Edición en vivo:** Agrega, edita o elimina feeds directamente desde la TUI sin reiniciar el demonio.
+- **Persistencia atómica:** Deduplica artículos en `seen_ids.txt` con rotación FIFO de hasta **10,000 registros** y escritura atómica (`seen_ids.tmp` + `rename`), manteniendo hasta **2,000 artículos** en RAM.
+
+---
+
+## Instalación y compilación
 
 ```bash
+git clone git@github.com:boleklolek/rustrss.git
+cd rustrss
 cargo build --release
 ```
 
-El ejecutable se generará en `./target/release/rss_daemon`.
+El binario optimizado se genera en `./target/release/rss_daemon` (también puedes ejecutarlo directamente con `cargo run --release`).
 
 ---
 
-## Configurar tus feeds (`feeds.txt`)
+## Configurar tus feeds y temas (`feeds.txt`)
 
-Edita el archivo [feeds.txt](feeds.txt) en la raíz del proyecto colocando **una URL por línea** (soporta RSS 2.0, Atom y JSON Feed). Los encabezados con `#` funcionan como **temas/categorías** en el árbol lateral izquierdo:
+Edita [feeds.txt](feeds.txt) colocando **una URL por línea** (soporta RSS 2.0, Atom y JSON Feed). Los encabezados con `#` funcionan como **temas/categorías** en el árbol lateral izquierdo (las URLs sin encabezado se agrupan en `General`):
 
 ```text
 # Rust
@@ -29,8 +40,7 @@ https://this-week-in-rust.org/rss.xml
 https://hnrss.org/frontpage
 ```
 
-- Puedes borrar los feeds de ejemplo y organizar tus propios temas con `# Nombre del Tema`.
-- También puedes **agregar, editar o eliminar feeds directamente desde la TUI** (sin reiniciar) usando el árbol lateral o las teclas `a` y `f`.
+También puedes agregar, editar y eliminar feeds directamente dentro de la interfaz TUI sin necesidad de editar el archivo manualmente ni reiniciar.
 
 ---
 
@@ -49,7 +59,7 @@ Descarga todos los feeds, pero solo guarda y muestra artículos cuyo título o r
 ```
 
 ### 3. Modo consola continuo (`--headless` / `-c`)
-Imprime los artículos nuevos directamente en la salida estándar conforme llegan (cada 300 segundos):
+Imprime los artículos nuevos conforme llegan en streaming a la salida estándar (ciclo cada **300 segundos**):
 
 ```bash
 ./target/release/rss_daemon --headless
@@ -58,31 +68,59 @@ Imprime los artículos nuevos directamente en la salida estándar conforme llega
 
 ---
 
-## Atajos en la interfaz TUI
+## Uso de la interfaz TUI
 
-La interfaz se divide en 3 paneles: **Temas / Feeds** (izquierda), **Artículos** (centro) y **Vista Previa** (derecha).
+La pantalla se divide en **3 paneles**:
+1. **Temas / Feeds (izquierda):** Árbol colapsable con `★ Todos`, cada tema (`▾` / `▸`) y sus feeds (`├─`). Seleccionar un nodo filtra el panel central.
+2. **Artículos (centro):** Lista de noticias ordenadas por fecha (hora, fuente y título).
+3. **Vista Previa (derecha):** Muestra fuente, fecha UTC, enlace y resumen limpio sin etiquetas HTML.
+
+### Atajos globales (modo normal)
 
 | Tecla | Acción |
 | :--- | :--- |
-| `Tab` / `h` / `l` / `←` / `→` | Cambiar el foco entre el árbol lateral (`Temas / Feeds`) y la lista de `Artículos` |
-| `j` / `↓` | Siguiente noticia (o bajar en el árbol activo) |
-| `k` / `↑` | Noticia anterior (o subir en el árbol activo) |
-| `PgDn` / `Ctrl+d` y `PgUp` / `Ctrl+u` | Avanzar o retroceder 10 noticias |
-| `g` / `Inicio` y `G` / `Fin` | Ir a la primera o última noticia |
-| `J` / `K` *(Shift+j/k)* | Hacer scroll abajo/arriba en la **Vista Previa** |
-| `Enter` / `Espacio` *(en el árbol)* | Expandir/colapsar un tema o saltar a los artículos del nodo seleccionado |
-| `d` / `Supr` *(en el árbol)* | Eliminar el feed seleccionado de `feeds.txt` |
+| `Tab` / `h` / `l` / `←` / `→` | Cambiar el foco entre **Temas / Feeds** y **Artículos** |
 | `/` | Activar filtro en vivo por título o fuente (`Enter` fija, `Esc` limpia) |
 | `a` | Agregar una nueva URL RSS a `feeds.txt` (bajo el tema seleccionado si estás en uno) |
-| `f` | Abrir el gestor completo de `feeds.txt` (`a` agregar, `e` editar, `d` eliminar, `Esc`/`f` volver) |
+| `f` | Abrir el gestor completo de `feeds.txt` |
 | `r` | Forzar sincronización manual inmediata |
-| `Enter` / `o` *(en artículos)* | Abrir el artículo seleccionado en el navegador del sistema |
 | `q` | Salir |
+
+### Navegación en **Artículos**
+
+| Tecla | Acción |
+| :--- | :--- |
+| `j` / `↓` | Siguiente noticia (`next`) |
+| `k` / `↑` | Noticia anterior (`prev`) |
+| `PgDn` / `Ctrl+d` | Avanzar 10 noticias |
+| `PgUp` / `Ctrl+u` | Retroceder 10 noticias |
+| `g` / `Inicio` | Ir a la primera noticia |
+| `G` / `Fin` | Ir a la última noticia |
+| `J` / `K` *(Shift+j/k)* | Hacer scroll abajo/arriba en la **Vista Previa** |
+| `Enter` / `o` | Abrir el artículo seleccionado en el navegador del sistema (`xdg-open` / `open` / `start`) |
+
+### Navegación en **Temas / Feeds** (árbol izquierdo)
+
+| Tecla | Acción |
+| :--- | :--- |
+| `j` / `↓` y `k` / `↑` | Subir o bajar por el árbol |
+| `Enter` / `Espacio` | Expandir/colapsar un tema o saltar a los artículos del nodo seleccionado |
+| `a` | Agregar un feed dentro del tema seleccionado |
+| `d` / `Supr` | Eliminar el feed seleccionado de `feeds.txt` |
+
+### Gestor de `feeds.txt` (tecla `f`)
+
+| Tecla | Acción |
+| :--- | :--- |
+| `j` / `↓` y `k` / `↑` | Seleccionar un feed |
+| `a` | Agregar nueva URL |
+| `e` | Editar la URL seleccionada |
+| `d` / `Supr` | Eliminar la URL seleccionada |
+| `Esc` / `f` / `q` | Volver a la vista principal |
 
 ---
 
 ## Persistencia e historial (`seen_ids.txt`)
 
-- El demonio sincroniza los feeds cada **300 segundos** (5 minutos) con hasta **20 conexiones simultáneas** y respeta cabeceras HTTP `ETag` / `Last-Modified` (`304 Not Modified`).
-- Los IDs ya vistos se guardan en `seen_ids.txt` (con rotación FIFO de hasta 10,000 registros y escritura atómica) para no repetir artículos entre reinicios.
-- Si quieres volver a cargar artículos antiguos desde cero, elimina `seen_ids.txt` antes de iniciar el programa.
+- Cada artículo nuevo se registra en `seen_ids.txt` para no repetirse entre reinicios.
+- Si deseas volver a descargar artículos antiguos desde cero, elimina `seen_ids.txt` antes de iniciar `rustrss`.
