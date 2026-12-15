@@ -112,6 +112,7 @@ La pantalla se divide en **3 paneles**:
 | `G` / `Fin` | Ir a la última noticia |
 | `J` / `K` *(Shift+j/k)* | Hacer scroll abajo/arriba en la **Vista Previa** |
 | `Enter` / `o` | Abrir el artículo seleccionado en el navegador del sistema (`xdg-open` / `open` / `start`) |
+| `d` / `Supr` | Eliminar el feed del artículo seleccionado (con confirmación) |
 
 ### Navegación en **Temas / Feeds** (árbol izquierdo)
 
@@ -120,7 +121,7 @@ La pantalla se divide en **3 paneles**:
 | `j` / `↓` y `k` / `↑` | Subir o bajar por el árbol |
 | `Enter` / `Espacio` | Expandir/colapsar un tema o saltar a los artículos del nodo seleccionado |
 | `a` | Agregar un feed dentro del tema seleccionado (o asignarle uno nuevo) |
-| `d` / `Supr` | Eliminar el feed seleccionado de `feeds.txt` |
+| `d` / `Supr` | Eliminar el feed o tema completo seleccionado de `feeds.txt` (con confirmación) |
 
 ### Gestor de `feeds.txt` (tecla `f`)
 

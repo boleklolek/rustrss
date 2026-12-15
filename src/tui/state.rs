@@ -18,6 +18,11 @@ pub enum InputMode {
     EditFeed {
         index: usize,
     },
+    ConfirmDeleteFeed {
+        urls: Vec<String>,
+        label: String,
+        return_to_manage: bool,
+    },
 }
 
 #[derive(PartialEq, Eq)]

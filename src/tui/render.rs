@@ -61,6 +61,14 @@ pub fn draw_ui(
             state.feed_input.as_str(),
             Color::Yellow,
         ),
+        InputMode::ConfirmDeleteFeed { label, .. } => (
+            format!(
+                " ¿Eliminar feed '{}'? ('s'/'y'/Enter confirmar, Esc/'n' cancelar) ",
+                label
+            ),
+            "",
+            Color::Red,
+        ),
         InputMode::ManageFeeds => (
             " Gestor de feeds | 'a' agregar | 'e' editar | 'd' eliminar | 'Esc'/'f' volver "
                 .to_string(),
@@ -68,7 +76,7 @@ pub fn draw_ui(
             Color::Green,
         ),
         InputMode::Normal => (
-            " j/k ↑/↓ sig/ant | g/G inicio/fin | PgUp/PgDn página | Tab panel | '/' filtrar | 'a' feed | 'o' abrir | 'q' salir "
+            " j/k sig/ant | Tab panel | '/' filtrar | 'a' agregar | 'd' eliminar | 'f' feeds | 'o' abrir | 'q' salir "
                 .to_string(),
             state.search_query.as_str(),
             Color::Cyan,

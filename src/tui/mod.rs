@@ -109,6 +109,12 @@ pub async fn run_tui(
         let total_items = filtered.len();
         clamp_selection(&mut state.list_state, total_items);
 
+        let selected_article_feed = state
+            .list_state
+            .selected()
+            .and_then(|idx| filtered.get(idx))
+            .map(|art| (art.feed_url.to_string(), art.feed_title.clone()));
+
         let selected_url = state
             .list_state
             .selected()
@@ -331,6 +337,61 @@ pub async fn run_tui(
                             }
                             _ => {}
                         },
+                        InputMode::ConfirmDeleteFeed {
+                            urls: ref to_delete,
+                            ref label,
+                            return_to_manage,
+                        } => {
+                            let to_delete = to_delete.clone();
+                            let label = label.clone();
+                            match key.code {
+                                KeyCode::Enter
+                                | KeyCode::Char('s')
+                                | KeyCode::Char('S')
+                                | KeyCode::Char('y')
+                                | KeyCode::Char('Y') => {
+                                    let mut err_msg = None;
+                                    for target in &to_delete {
+                                        if let Err(e) = remove_feed(
+                                            &feeds_path,
+                                            target,
+                                            &urls,
+                                            &mut state.feed_groups,
+                                        )
+                                        .await
+                                        {
+                                            err_msg = Some(format!("Error eliminando feed: {}", e));
+                                            break;
+                                        }
+                                    }
+                                    if let Some(err) = err_msg {
+                                        *status_msg.write().await = err;
+                                    } else {
+                                        let mut store = articles.write().await;
+                                        store.retain(|a| {
+                                            !to_delete.iter().any(|u| u == a.feed_url.as_ref())
+                                        });
+                                        *status_msg.write().await =
+                                            format!("Feed eliminado: {}", label);
+                                    }
+                                    state.mode = if return_to_manage {
+                                        InputMode::ManageFeeds
+                                    } else {
+                                        InputMode::Normal
+                                    };
+                                }
+                                KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+                                    *status_msg.write().await =
+                                        "Eliminación cancelada.".to_string();
+                                    state.mode = if return_to_manage {
+                                        InputMode::ManageFeeds
+                                    } else {
+                                        InputMode::Normal
+                                    };
+                                }
+                                _ => {}
+                            }
+                        }
                         InputMode::ManageFeeds => match key.code {
                             KeyCode::Esc | KeyCode::Char('f') | KeyCode::Char('q') => {
                                 state.mode = InputMode::Normal;
@@ -353,23 +414,11 @@ pub async fn run_tui(
                             KeyCode::Char('d') | KeyCode::Delete => {
                                 if let Some(idx) = state.feed_list_state.selected() {
                                     if let Some(url) = current_feeds.get(idx) {
-                                        match remove_feed(
-                                            &feeds_path,
-                                            url,
-                                            &urls,
-                                            &mut state.feed_groups,
-                                        )
-                                        .await
-                                        {
-                                            Ok(()) => {
-                                                *status_msg.write().await =
-                                                    format!("Feed eliminado: {}", url);
-                                            }
-                                            Err(e) => {
-                                                *status_msg.write().await =
-                                                    format!("Error eliminando feed: {}", e);
-                                            }
-                                        }
+                                        state.mode = InputMode::ConfirmDeleteFeed {
+                                            urls: vec![url.clone()],
+                                            label: url.clone(),
+                                            return_to_manage: true,
+                                        };
                                     }
                                 }
                             }
@@ -446,27 +495,33 @@ pub async fn run_tui(
                                             state.focus = FocusPane::Articles;
                                         }
                                     },
-                                    KeyCode::Char('d') | KeyCode::Delete => {
-                                        if let TreeNode::Feed { url, .. } = &selected_node {
-                                            match remove_feed(
-                                                &feeds_path,
-                                                url,
-                                                &urls,
-                                                &mut state.feed_groups,
-                                            )
-                                            .await
+                                    KeyCode::Char('d') | KeyCode::Delete => match &selected_node {
+                                        TreeNode::Feed { url, .. } => {
+                                            state.mode = InputMode::ConfirmDeleteFeed {
+                                                urls: vec![url.clone()],
+                                                label: url.clone(),
+                                                return_to_manage: false,
+                                            };
+                                        }
+                                        TreeNode::Topic { name, .. } => {
+                                            if let Some(group) = state
+                                                .feed_groups
+                                                .iter()
+                                                .find(|g| &g.topic == name)
                                             {
-                                                Ok(()) => {
-                                                    *status_msg.write().await =
-                                                        format!("Feed eliminado: {}", url);
-                                                }
-                                                Err(e) => {
-                                                    *status_msg.write().await =
-                                                        format!("Error eliminando feed: {}", e);
-                                                }
+                                                state.mode = InputMode::ConfirmDeleteFeed {
+                                                    urls: group.feeds.clone(),
+                                                    label: format!(
+                                                        "tema '{}' ({} feeds)",
+                                                        name,
+                                                        group.feeds.len()
+                                                    ),
+                                                    return_to_manage: false,
+                                                };
                                             }
                                         }
-                                    }
+                                        TreeNode::All => {}
+                                    },
                                     _ => {}
                                 },
                                 FocusPane::Articles => match key.code {
@@ -475,6 +530,17 @@ pub async fn run_tui(
                                             open_in_browser(url);
                                             *status_msg.write().await =
                                                 format!("Abriendo: {}", url);
+                                        }
+                                    }
+                                    KeyCode::Char('d') | KeyCode::Delete => {
+                                        if let Some((feed_url, feed_title)) =
+                                            &selected_article_feed
+                                        {
+                                            state.mode = InputMode::ConfirmDeleteFeed {
+                                                urls: vec![feed_url.clone()],
+                                                label: format!("{} ({})", feed_title, feed_url),
+                                                return_to_manage: false,
+                                            };
                                         }
                                     }
                                     KeyCode::Down | KeyCode::Char('j') => {
