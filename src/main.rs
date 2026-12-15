@@ -1,70 +1,83 @@
+mod feeds_store;
 mod fetcher;
 mod tui;
 
 use chrono::Utc;
+use feeds_store::parse_feeds;
 use fetcher::{Article, FetcherEngine};
 use std::env;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::fs;
 use tokio::sync::{mpsc, Notify, RwLock};
 use tokio::time::interval;
 
-#[derive(Clone, Debug)]
-pub struct FeedGroup {
-    pub topic: String,
-    pub feeds: Vec<String>,
+#[derive(Debug, PartialEq, Eq)]
+struct CliConfig {
+    headless: bool,
+    keywords: Vec<String>,
+    feeds_path: PathBuf,
+    state_path: PathBuf,
 }
 
-pub fn parse_feed_groups(content: &str) -> Vec<FeedGroup> {
-    let mut groups: Vec<FeedGroup> = Vec::new();
-    let mut current_topic = "General".to_string();
+fn parse_cli_args(args: &[String]) -> CliConfig {
+    let mut headless = false;
+    let mut keywords = Vec::new();
+    let mut feeds_path = PathBuf::from("feeds.txt");
+    let mut state_path = PathBuf::from("seen_ids.txt");
 
-    for raw_line in content.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if let Some(header) = line.strip_prefix('#') {
-            let topic = header.trim();
-            if !topic.is_empty() {
-                current_topic = topic.to_string();
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--headless" | "-c" => {
+                headless = true;
+                i += 1;
             }
-            continue;
-        }
-        if let Some(group) = groups.iter_mut().find(|g| g.topic == current_topic) {
-            if !group.feeds.iter().any(|u| u == line) {
-                group.feeds.push(line.to_string());
+            "--filter" | "-f" => {
+                i += 1;
+                while i < args.len() && !args[i].starts_with('-') {
+                    keywords.push(args[i].clone());
+                    i += 1;
+                }
             }
-        } else {
-            groups.push(FeedGroup {
-                topic: current_topic.clone(),
-                feeds: vec![line.to_string()],
-            });
+            "--feeds" => {
+                if i + 1 < args.len() {
+                    feeds_path = PathBuf::from(&args[i + 1]);
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            "--state" => {
+                if i + 1 < args.len() {
+                    state_path = PathBuf::from(&args[i + 1]);
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            _ => {
+                i += 1;
+            }
         }
     }
 
-    groups
-}
-
-pub fn parse_feeds(content: &str) -> Vec<String> {
-    parse_feed_groups(content)
-        .into_iter()
-        .flat_map(|g| g.feeds)
-        .collect()
+    CliConfig {
+        headless,
+        keywords,
+        feeds_path,
+        state_path,
+    }
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
-    let headless = args.iter().any(|a| a == "--headless" || a == "-c");
+    let cli = parse_cli_args(&args);
 
-    let mut keywords = Vec::new();
-    if let Some(pos) = args.iter().position(|a| a == "--filter" || a == "-f") {
-        keywords.extend_from_slice(&args[pos + 1..]);
-    }
-
-    let raw_feeds = fs::read_to_string("feeds.txt").await.unwrap_or_default();
+    let raw_feeds = fs::read_to_string(&cli.feeds_path).await.unwrap_or_default();
     let initial_urls = parse_feeds(&raw_feeds);
 
     let urls: Arc<RwLock<Vec<String>>> = Arc::new(RwLock::new(initial_urls));
@@ -75,13 +88,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         initial_count
     )));
 
-    let engine = Arc::new(FetcherEngine::new(20, keywords, "seen_ids.txt").await);
+    let engine = Arc::new(FetcherEngine::new(20, cli.keywords, &cli.state_path).await);
     let refresh_notify = Arc::new(Notify::new());
+    let ui_dirty = Arc::new(AtomicBool::new(true));
 
     let bg_articles = articles.clone();
     let bg_status = status_msg.clone();
     let bg_urls = urls.clone();
     let bg_notify = refresh_notify.clone();
+    let bg_dirty = ui_dirty.clone();
+    let headless = cli.headless;
 
     tokio::spawn(async move {
         let mut ticker = interval(Duration::from_secs(300));
@@ -92,9 +108,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
 
             let current_urls = bg_urls.read().await.clone();
+            engine.prune_cache(&current_urls).await;
+
             if current_urls.is_empty() {
                 *bg_status.write().await =
                     "Sin feeds configurados. Presiona 'a' para agregar uno.".to_string();
+                bg_dirty.store(true, Ordering::Release);
                 continue;
             }
 
@@ -103,6 +122,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Utc::now().format("%H:%M:%S"),
                 current_urls.len()
             );
+            bg_dirty.store(true, Ordering::Release);
 
             let (tx, mut rx) = mpsc::channel::<Vec<Article>>(64);
             let eng = engine.clone();
@@ -127,7 +147,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 let mut store = bg_articles.write().await;
                 store.extend(fresh);
-                store.sort_by(|a, b| b.published.cmp(&a.published));
+                store.sort_unstable_by(|a, b| b.published.cmp(&a.published));
                 if store.len() > 2000 {
                     store.truncate(2000);
                 }
@@ -140,6 +160,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     count,
                     total_ram
                 );
+                bg_dirty.store(true, Ordering::Release);
             }
 
             let _ = fetch_handle.await;
@@ -150,6 +171,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 count,
                 bg_articles.read().await.len()
             );
+            bg_dirty.store(true, Ordering::Release);
         }
     });
 
@@ -160,8 +182,45 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         tokio::signal::ctrl_c().await?;
     } else {
-        tui::run_tui(articles, status_msg, urls, refresh_notify).await?;
+        tui::run_tui(
+            cli.feeds_path,
+            articles,
+            status_msg,
+            urls,
+            refresh_notify,
+            ui_dirty,
+        )
+        .await?;
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_cli_flags_without_swallowing_subsequent_flags() {
+        let args: Vec<String> = vec![
+            "rss_daemon",
+            "--filter",
+            "rust",
+            "linux",
+            "--headless",
+            "--feeds",
+            "/tmp/my_feeds.txt",
+            "--state",
+            "/tmp/seen.txt",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        let cfg = parse_cli_args(&args);
+        assert!(cfg.headless);
+        assert_eq!(cfg.keywords, vec!["rust", "linux"]);
+        assert_eq!(cfg.feeds_path, PathBuf::from("/tmp/my_feeds.txt"));
+        assert_eq!(cfg.state_path, PathBuf::from("/tmp/seen.txt"));
+    }
 }

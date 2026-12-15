@@ -14,7 +14,7 @@ const MAX_PERSISTED_IDS: usize = 10_000;
 #[derive(Clone, Debug)]
 pub struct Article {
     pub id: String,
-    pub feed_url: String,
+    pub feed_url: Arc<str>,
     pub feed_title: String,
     pub title: String,
     pub link: String,
@@ -157,6 +157,12 @@ impl FetcherEngine {
         total_new
     }
 
+    pub async fn prune_cache(&self, active_urls: &[String]) {
+        let active: HashSet<&str> = active_urls.iter().map(String::as_str).collect();
+        let mut cache = self.cache.write().await;
+        cache.retain(|url, _| active.contains(url.as_str()));
+    }
+
     async fn persist_seen_ids(&self) {
         let snapshot: String = {
             let store = self.seen_store.read().await;
@@ -215,6 +221,8 @@ impl FetcherEngine {
             .map(|t| t.content)
             .unwrap_or_else(|| url.to_string());
 
+        let feed_url: Arc<str> = Arc::from(url);
+
         let articles = feed
             .entries
             .into_iter()
@@ -243,7 +251,7 @@ impl FetcherEngine {
 
                 Article {
                     id,
-                    feed_url: url.to_string(),
+                    feed_url: feed_url.clone(),
                     feed_title: feed_title.clone(),
                     title,
                     link,
@@ -274,14 +282,69 @@ impl FetcherEngine {
 
 fn strip_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
+    let mut chars = input.char_indices().peekable();
     let mut inside_tag = false;
-    for c in input.chars() {
+    let mut skip_block: Option<&'static str> = None;
+
+    while let Some((idx, c)) = chars.next() {
+        if let Some(end_tag) = skip_block {
+            if c == '<' && input[idx..].to_ascii_lowercase().starts_with(end_tag) {
+                skip_block = None;
+                inside_tag = true;
+            }
+            continue;
+        }
+
         match c {
-            '<' => inside_tag = true,
+            '<' => {
+                let rest = &input[idx..];
+                let lower_prefix: String = rest.chars().take(8).collect::<String>().to_ascii_lowercase();
+                if lower_prefix.starts_with("<script") {
+                    skip_block = Some("</script");
+                } else if lower_prefix.starts_with("<style") {
+                    skip_block = Some("</style");
+                } else {
+                    inside_tag = true;
+                }
+            }
             '>' => inside_tag = false,
             _ if !inside_tag => out.push(c),
             _ => {}
         }
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+
+    let decoded = out
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ");
+
+    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_html_removes_tags_scripts_and_decodes_entities() {
+        let html = "<p>Hello &amp; <b>Rust</b>!</p><script>alert(1)</script><style>body{}</style> <span>&quot;Test&quot;</span>";
+        assert_eq!(strip_html(html), "Hello & Rust! \"Test\"");
+    }
+
+    #[test]
+    fn seen_store_rotates_fifo_at_capacity() {
+        let mut store = SeenStore::new();
+        for i in 0..(MAX_PERSISTED_IDS + 5) {
+            store.insert(format!("id-{}", i));
+        }
+        assert_eq!(store.order.len(), MAX_PERSISTED_IDS);
+        assert!(!store.contains("id-0"));
+        assert!(!store.contains("id-4"));
+        assert!(store.contains("id-5"));
+        assert!(store.contains(&format!("id-{}", MAX_PERSISTED_IDS + 4)));
+    }
 }

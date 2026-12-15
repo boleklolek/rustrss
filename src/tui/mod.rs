@@ -1,0 +1,481 @@
+mod render;
+mod state;
+
+use crate::feeds_store::{
+    add_feed, load_feed_groups, remove_feed, replace_feed, AddFeedOutcome,
+};
+use crate::fetcher::Article;
+use crossterm::{
+    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    execute,
+    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
+};
+use ratatui::{backend::CrosstermBackend, Terminal};
+use render::draw_ui;
+use state::{
+    build_tree_nodes, clamp_selection, move_selection, open_in_browser, AppState, FocusPane,
+    InputMode, TreeNode,
+};
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{Notify, RwLock};
+
+struct TerminalGuard;
+
+impl TerminalGuard {
+    fn enter() -> io::Result<Terminal<CrosstermBackend<io::Stdout>>> {
+        enable_raw_mode()?;
+        let mut stdout = io::stdout();
+        execute!(stdout, EnterAlternateScreen)?;
+        let backend = CrosstermBackend::new(stdout);
+        Terminal::new(backend)
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+        let mut stdout = io::stdout();
+        let _ = execute!(stdout, LeaveAlternateScreen);
+        let _ = crossterm::execute!(stdout, crossterm::cursor::Show);
+    }
+}
+
+pub async fn run_tui(
+    feeds_path: PathBuf,
+    articles: Arc<RwLock<Vec<Article>>>,
+    status_msg: Arc<RwLock<String>>,
+    urls: Arc<RwLock<Vec<String>>>,
+    refresh_notify: Arc<Notify>,
+    ui_dirty: Arc<AtomicBool>,
+) -> io::Result<()> {
+    let mut terminal = TerminalGuard::enter()?;
+    let _guard = TerminalGuard;
+
+    let mut state = AppState::new(load_feed_groups(&feeds_path).await);
+    let mut dirty = true;
+
+    loop {
+        if ui_dirty.swap(false, Ordering::AcqRel) {
+            dirty = true;
+        }
+
+        let tree_nodes = build_tree_nodes(&state.feed_groups, &state.collapsed_topics);
+        clamp_selection(&mut state.tree_state, tree_nodes.len());
+        let selected_node = state
+            .tree_state
+            .selected()
+            .and_then(|idx| tree_nodes.get(idx))
+            .cloned()
+            .unwrap_or(TreeNode::All);
+
+        let all_articles = articles.read().await;
+        let topic_urls: Option<Vec<&str>> = match &selected_node {
+            TreeNode::All => None,
+            TreeNode::Topic { name, .. } => state
+                .feed_groups
+                .iter()
+                .find(|g| &g.topic == name)
+                .map(|g| g.feeds.iter().map(String::as_str).collect()),
+            TreeNode::Feed { url, .. } => Some(vec![url.as_str()]),
+        };
+
+        let q = if state.search_query.is_empty() {
+            None
+        } else {
+            Some(state.search_query.to_lowercase())
+        };
+
+        let filtered: Vec<&Article> = all_articles
+            .iter()
+            .filter(|a| {
+                if let Some(allowed) = &topic_urls {
+                    if !allowed.iter().any(|u| *u == a.feed_url.as_ref()) {
+                        return false;
+                    }
+                }
+                if let Some(ref query) = q {
+                    a.title.to_lowercase().contains(query)
+                        || a.feed_title.to_lowercase().contains(query)
+                } else {
+                    true
+                }
+            })
+            .collect();
+
+        let total_items = filtered.len();
+        clamp_selection(&mut state.list_state, total_items);
+
+        let selected_url = state
+            .list_state
+            .selected()
+            .and_then(|idx| filtered.get(idx))
+            .map(|art| art.link.clone());
+
+        let current_feeds = urls.read().await.clone();
+        let total_feeds = current_feeds.len();
+        clamp_selection(&mut state.feed_list_state, total_feeds);
+
+        if dirty {
+            let current_status = status_msg.read().await.clone();
+            terminal.draw(|f| {
+                draw_ui(
+                    f,
+                    &mut state,
+                    &tree_nodes,
+                    &selected_node,
+                    &filtered,
+                    &current_feeds,
+                    &current_status,
+                );
+            })?;
+            dirty = false;
+        }
+
+        drop(all_articles);
+
+        if event::poll(Duration::from_millis(80))? {
+            match event::read()? {
+                Event::Resize(_, _) => {
+                    dirty = true;
+                }
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    dirty = true;
+                    match state.mode {
+                        InputMode::Filter => match key.code {
+                            KeyCode::Enter => state.mode = InputMode::Normal,
+                            KeyCode::Esc => {
+                                state.search_query.clear();
+                                state.mode = InputMode::Normal;
+                                state.list_state.select(Some(0));
+                            }
+                            KeyCode::Backspace => {
+                                state.search_query.pop();
+                                state.list_state.select(Some(0));
+                            }
+                            KeyCode::Char(c) => {
+                                state.search_query.push(c);
+                                state.list_state.select(Some(0));
+                            }
+                            _ => {}
+                        },
+                        InputMode::AddFeed {
+                            return_to_manage,
+                            ref target_topic,
+                        } => {
+                            let topic_clone = target_topic.clone();
+                            match key.code {
+                                KeyCode::Enter => {
+                                    match add_feed(
+                                        &feeds_path,
+                                        &state.feed_input,
+                                        topic_clone.as_deref(),
+                                        &urls,
+                                        &mut state.feed_groups,
+                                    )
+                                    .await
+                                    {
+                                        Ok(AddFeedOutcome::Added) => {
+                                            *status_msg.write().await = format!(
+                                                "Feed agregado: {}",
+                                                state.feed_input.trim()
+                                            );
+                                            refresh_notify.notify_one();
+                                        }
+                                        Ok(AddFeedOutcome::Empty) => {
+                                            *status_msg.write().await =
+                                                "URL vacía, operación cancelada.".to_string();
+                                        }
+                                        Ok(AddFeedOutcome::InvalidUrl) => {
+                                            *status_msg.write().await =
+                                                "URL inválida (debe iniciar con http:// o https://)."
+                                                    .to_string();
+                                        }
+                                        Ok(AddFeedOutcome::Duplicate) => {
+                                            *status_msg.write().await =
+                                                "Ese feed ya existe en feeds.txt.".to_string();
+                                        }
+                                        Err(e) => {
+                                            *status_msg.write().await =
+                                                format!("Error guardando feeds.txt: {}", e);
+                                        }
+                                    }
+                                    state.feed_input.clear();
+                                    state.mode = if return_to_manage {
+                                        InputMode::ManageFeeds
+                                    } else {
+                                        InputMode::Normal
+                                    };
+                                }
+                                KeyCode::Esc => {
+                                    state.feed_input.clear();
+                                    state.mode = if return_to_manage {
+                                        InputMode::ManageFeeds
+                                    } else {
+                                        InputMode::Normal
+                                    };
+                                }
+                                KeyCode::Backspace => {
+                                    state.feed_input.pop();
+                                }
+                                KeyCode::Char(c) => {
+                                    state.feed_input.push(c);
+                                }
+                                _ => {}
+                            }
+                        }
+                        InputMode::EditFeed { index } => match key.code {
+                            KeyCode::Enter => {
+                                if let Some(old_url) = current_feeds.get(index) {
+                                    match replace_feed(
+                                        &feeds_path,
+                                        old_url,
+                                        &state.feed_input,
+                                        &urls,
+                                        &mut state.feed_groups,
+                                    )
+                                    .await
+                                    {
+                                        Ok(true) => {
+                                            *status_msg.write().await = format!(
+                                                "Feed actualizado: {}",
+                                                state.feed_input.trim()
+                                            );
+                                            refresh_notify.notify_one();
+                                        }
+                                        Ok(false) => {
+                                            *status_msg.write().await =
+                                                "URL inválida o vacía, edición cancelada."
+                                                    .to_string();
+                                        }
+                                        Err(e) => {
+                                            *status_msg.write().await =
+                                                format!("Error editando feeds.txt: {}", e);
+                                        }
+                                    }
+                                }
+                                state.feed_input.clear();
+                                state.mode = InputMode::ManageFeeds;
+                            }
+                            KeyCode::Esc => {
+                                state.feed_input.clear();
+                                state.mode = InputMode::ManageFeeds;
+                            }
+                            KeyCode::Backspace => {
+                                state.feed_input.pop();
+                            }
+                            KeyCode::Char(c) => {
+                                state.feed_input.push(c);
+                            }
+                            _ => {}
+                        },
+                        InputMode::ManageFeeds => match key.code {
+                            KeyCode::Esc | KeyCode::Char('f') | KeyCode::Char('q') => {
+                                state.mode = InputMode::Normal;
+                            }
+                            KeyCode::Char('a') => {
+                                state.feed_input.clear();
+                                state.mode = InputMode::AddFeed {
+                                    return_to_manage: true,
+                                    target_topic: None,
+                                };
+                            }
+                            KeyCode::Char('e') => {
+                                if let Some(idx) = state.feed_list_state.selected() {
+                                    if let Some(url) = current_feeds.get(idx) {
+                                        state.feed_input = url.clone();
+                                        state.mode = InputMode::EditFeed { index: idx };
+                                    }
+                                }
+                            }
+                            KeyCode::Char('d') | KeyCode::Delete => {
+                                if let Some(idx) = state.feed_list_state.selected() {
+                                    if let Some(url) = current_feeds.get(idx) {
+                                        match remove_feed(
+                                            &feeds_path,
+                                            url,
+                                            &urls,
+                                            &mut state.feed_groups,
+                                        )
+                                        .await
+                                        {
+                                            Ok(()) => {
+                                                *status_msg.write().await =
+                                                    format!("Feed eliminado: {}", url);
+                                            }
+                                            Err(e) => {
+                                                *status_msg.write().await =
+                                                    format!("Error eliminando feed: {}", e);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            KeyCode::Down | KeyCode::Char('j') => {
+                                move_selection(&mut state.feed_list_state, 1, total_feeds);
+                            }
+                            KeyCode::Up | KeyCode::Char('k') => {
+                                move_selection(&mut state.feed_list_state, -1, total_feeds);
+                            }
+                            _ => {}
+                        },
+                        InputMode::Normal => match key.code {
+                            KeyCode::Char('q') => break,
+                            KeyCode::Tab => {
+                                state.focus = match state.focus {
+                                    FocusPane::Tree => FocusPane::Articles,
+                                    FocusPane::Articles => FocusPane::Tree,
+                                };
+                            }
+                            KeyCode::Left | KeyCode::Char('h') => {
+                                state.focus = FocusPane::Tree;
+                            }
+                            KeyCode::Right | KeyCode::Char('l') => {
+                                state.focus = FocusPane::Articles;
+                            }
+                            KeyCode::Char('/') => state.mode = InputMode::Filter,
+                            KeyCode::Char('a') => {
+                                state.feed_input.clear();
+                                let target_topic = match &selected_node {
+                                    TreeNode::Topic { name, .. } => Some(name.clone()),
+                                    TreeNode::Feed { topic, .. } => Some(topic.clone()),
+                                    TreeNode::All => None,
+                                };
+                                state.mode = InputMode::AddFeed {
+                                    return_to_manage: false,
+                                    target_topic,
+                                };
+                            }
+                            KeyCode::Char('f') => {
+                                state.mode = InputMode::ManageFeeds;
+                            }
+                            KeyCode::Char('r') => {
+                                refresh_notify.notify_one();
+                                *status_msg.write().await =
+                                    "Sincronización manual solicitada...".into();
+                            }
+                            _ => match state.focus {
+                                FocusPane::Tree => match key.code {
+                                    KeyCode::Down | KeyCode::Char('j') => {
+                                        move_selection(
+                                            &mut state.tree_state,
+                                            1,
+                                            tree_nodes.len(),
+                                        );
+                                        state.list_state.select(Some(0));
+                                        state.preview_scroll = 0;
+                                    }
+                                    KeyCode::Up | KeyCode::Char('k') => {
+                                        move_selection(
+                                            &mut state.tree_state,
+                                            -1,
+                                            tree_nodes.len(),
+                                        );
+                                        state.list_state.select(Some(0));
+                                        state.preview_scroll = 0;
+                                    }
+                                    KeyCode::Enter | KeyCode::Char(' ') => match &selected_node {
+                                        TreeNode::Topic { name, .. } => {
+                                            if !state.collapsed_topics.remove(name) {
+                                                state.collapsed_topics.insert(name.clone());
+                                            }
+                                        }
+                                        TreeNode::All | TreeNode::Feed { .. } => {
+                                            state.focus = FocusPane::Articles;
+                                        }
+                                    },
+                                    KeyCode::Char('d') | KeyCode::Delete => {
+                                        if let TreeNode::Feed { url, .. } = &selected_node {
+                                            match remove_feed(
+                                                &feeds_path,
+                                                url,
+                                                &urls,
+                                                &mut state.feed_groups,
+                                            )
+                                            .await
+                                            {
+                                                Ok(()) => {
+                                                    *status_msg.write().await =
+                                                        format!("Feed eliminado: {}", url);
+                                                }
+                                                Err(e) => {
+                                                    *status_msg.write().await =
+                                                        format!("Error eliminando feed: {}", e);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                },
+                                FocusPane::Articles => match key.code {
+                                    KeyCode::Enter | KeyCode::Char('o') => {
+                                        if let Some(url) = &selected_url {
+                                            open_in_browser(url);
+                                            *status_msg.write().await =
+                                                format!("Abriendo: {}", url);
+                                        }
+                                    }
+                                    KeyCode::Down | KeyCode::Char('j') => {
+                                        move_selection(&mut state.list_state, 1, total_items);
+                                        state.preview_scroll = 0;
+                                    }
+                                    KeyCode::Up | KeyCode::Char('k') => {
+                                        move_selection(&mut state.list_state, -1, total_items);
+                                        state.preview_scroll = 0;
+                                    }
+                                    KeyCode::PageDown => {
+                                        move_selection(&mut state.list_state, 10, total_items);
+                                        state.preview_scroll = 0;
+                                    }
+                                    KeyCode::PageUp => {
+                                        move_selection(&mut state.list_state, -10, total_items);
+                                        state.preview_scroll = 0;
+                                    }
+                                    KeyCode::Char('d')
+                                        if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                                    {
+                                        move_selection(&mut state.list_state, 10, total_items);
+                                        state.preview_scroll = 0;
+                                    }
+                                    KeyCode::Char('u')
+                                        if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                                    {
+                                        move_selection(&mut state.list_state, -10, total_items);
+                                        state.preview_scroll = 0;
+                                    }
+                                    KeyCode::Char('g') | KeyCode::Home => {
+                                        if total_items > 0 {
+                                            state.list_state.select(Some(0));
+                                            state.preview_scroll = 0;
+                                        }
+                                    }
+                                    KeyCode::Char('G') | KeyCode::End => {
+                                        if total_items > 0 {
+                                            state.list_state.select(Some(total_items - 1));
+                                            state.preview_scroll = 0;
+                                        }
+                                    }
+                                    KeyCode::Char('J') => {
+                                        state.preview_scroll =
+                                            state.preview_scroll.saturating_add(2);
+                                    }
+                                    KeyCode::Char('K') => {
+                                        state.preview_scroll =
+                                            state.preview_scroll.saturating_sub(2);
+                                    }
+                                    _ => {}
+                                },
+                            },
+                        },
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    Ok(())
+}
