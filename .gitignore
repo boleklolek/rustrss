@@ -3,4 +3,6 @@ seen_ids.txt
 seen_ids.tmp
 articles_cache.tsv
 articles_cache.tmp
+article_marks.tsv
+article_marks.tmp
 feeds.tmp

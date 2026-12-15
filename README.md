@@ -107,6 +107,7 @@ La pantalla se divide en **3 paneles**:
 | `a` | Agregar una nueva URL RSS en 2 pasos (1: URL, 2: tema/categoría para el árbol) |
 | `f` | Abrir el gestor completo de `feeds.txt` |
 | `r` | Forzar sincronización manual inmediata |
+| `v` | Cambiar filtro de estado (`Todos` → `Por leer` → `Importantes` → `Guardados` → `Leídos`) |
 | `q` | Salir |
 
 ### Navegación en **Artículos**
@@ -120,7 +121,11 @@ La pantalla se divide en **3 paneles**:
 | `g` / `Inicio` | Ir a la primera noticia |
 | `G` / `Fin` | Ir a la última noticia |
 | `J` / `K` *(Shift+j/k)* | Hacer scroll abajo/arriba en la **Vista Previa** |
-| `Enter` / `o` | Abrir el artículo seleccionado en el navegador del sistema (`xdg-open` / `open` / `start`) |
+| `Enter` / `o` | Abrir el artículo seleccionado en el navegador (`xdg-open` / `open` / `start`) y marcarlo como leído |
+| `m` | Alternar **Leído** (`✓`) / **Por leer** (`●`) |
+| `M` *(Shift+m)* | Marcar todos los artículos visibles como **Leídos** |
+| `i` / `*` | Marcar o desmarcar como **Importante** (`★`) |
+| `s` | Guardar o quitar de **Por leer después** (`⚑`) |
 | `d` / `Supr` | Eliminar el feed del artículo seleccionado (con confirmación) |
 
 ### Navegación en **Temas / Feeds** (árbol izquierdo)

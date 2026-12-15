@@ -1,5 +1,6 @@
 mod feeds_store;
 mod fetcher;
+mod marks;
 mod tui;
 mod updater;
 
@@ -160,6 +161,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let initial_urls = parse_feeds(&raw_feeds);
 
     let cache_path = cli.state_path.with_file_name("articles_cache.tsv");
+    let marks_path = cli.state_path.with_file_name("article_marks.tsv");
     let initial_articles = if cli.headless {
         Vec::new()
     } else {
@@ -283,6 +285,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tui::run_tui(
             cli.feeds_path,
             cache_path,
+            marks_path,
             articles,
             status_msg,
             urls,

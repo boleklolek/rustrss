@@ -1,7 +1,49 @@
 use crate::feeds_store::FeedGroup;
+use crate::marks::{ArticleMark, MarksStore};
 use ratatui::widgets::ListState;
 use std::collections::HashSet;
 use std::process::{Command, Stdio};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MarkFilter {
+    All,
+    Unread,
+    Important,
+    Saved,
+    Read,
+}
+
+impl MarkFilter {
+    pub fn next(self) -> Self {
+        match self {
+            Self::All => Self::Unread,
+            Self::Unread => Self::Important,
+            Self::Important => Self::Saved,
+            Self::Saved => Self::Read,
+            Self::Read => Self::All,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "Todos",
+            Self::Unread => "Por leer",
+            Self::Important => "Importantes",
+            Self::Saved => "Guardados",
+            Self::Read => "Leídos",
+        }
+    }
+
+    pub fn matches(self, mark: ArticleMark) -> bool {
+        match self {
+            Self::All => true,
+            Self::Unread => !mark.read,
+            Self::Important => mark.important,
+            Self::Saved => mark.saved,
+            Self::Read => mark.read,
+        }
+    }
+}
 
 pub enum InputMode {
     Normal,
@@ -62,10 +104,12 @@ pub struct AppState {
     pub feed_input: String,
     pub mode: InputMode,
     pub preview_scroll: u16,
+    pub marks: MarksStore,
+    pub mark_filter: MarkFilter,
 }
 
 impl AppState {
-    pub fn new(feed_groups: Vec<FeedGroup>) -> Self {
+    pub fn new(feed_groups: Vec<FeedGroup>, marks: MarksStore) -> Self {
         let mut list_state = ListState::default();
         list_state.select(Some(0));
         let mut tree_state = ListState::default();
@@ -84,6 +128,8 @@ impl AppState {
             feed_input: String::new(),
             mode: InputMode::Normal,
             preview_scroll: 0,
+            marks,
+            mark_filter: MarkFilter::All,
         }
     }
 }

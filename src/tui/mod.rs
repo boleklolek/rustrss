@@ -6,6 +6,7 @@ use crate::feeds_store::{
     replace_feed, AddFeedOutcome,
 };
 use crate::fetcher::{save_articles_cache, Article};
+use crate::marks::MarksStore;
 use crossterm::{
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute,
@@ -48,6 +49,7 @@ impl Drop for TerminalGuard {
 pub async fn run_tui(
     feeds_path: PathBuf,
     cache_path: PathBuf,
+    marks_path: PathBuf,
     articles: Arc<RwLock<Vec<Article>>>,
     status_msg: Arc<RwLock<String>>,
     urls: Arc<RwLock<Vec<String>>>,
@@ -57,7 +59,10 @@ pub async fn run_tui(
     let mut terminal = TerminalGuard::enter()?;
     let _guard = TerminalGuard;
 
-    let mut state = AppState::new(load_feed_groups(&feeds_path).await);
+    let mut state = AppState::new(
+        load_feed_groups(&feeds_path).await,
+        MarksStore::load(marks_path).await,
+    );
     let mut dirty = true;
 
     loop {
@@ -99,6 +104,9 @@ pub async fn run_tui(
                         return false;
                     }
                 }
+                if !state.mark_filter.matches(state.marks.get(&a.id)) {
+                    return false;
+                }
                 if let Some(ref query) = q {
                     a.title.to_lowercase().contains(query)
                         || a.feed_title.to_lowercase().contains(query)
@@ -110,6 +118,14 @@ pub async fn run_tui(
 
         let total_items = filtered.len();
         clamp_selection(&mut state.list_state, total_items);
+
+        let selected_article_id = state
+            .list_state
+            .selected()
+            .and_then(|idx| filtered.get(idx))
+            .map(|art| art.id.clone());
+
+        let visible_ids: Vec<String> = filtered.iter().map(|a| a.id.clone()).collect();
 
         let selected_article_feed = state
             .list_state
@@ -566,6 +582,13 @@ pub async fn run_tui(
                                 *status_msg.write().await =
                                     "Sincronización manual solicitada...".into();
                             }
+                            KeyCode::Char('v') => {
+                                state.mark_filter = state.mark_filter.next();
+                                state.list_state.select(Some(0));
+                                state.preview_scroll = 0;
+                                *status_msg.write().await =
+                                    format!("Vista: {}", state.mark_filter.label());
+                            }
                             _ => match state.focus {
                                 FocusPane::Tree => match key.code {
                                     KeyCode::Down | KeyCode::Char('j') => {
@@ -642,10 +665,57 @@ pub async fn run_tui(
                                 },
                                 FocusPane::Articles => match key.code {
                                     KeyCode::Enter | KeyCode::Char('o') => {
+                                        if let Some(id) = &selected_article_id {
+                                            state.marks.set_read(id, true);
+                                            let _ = state.marks.save().await;
+                                        }
                                         if let Some(url) = &selected_url {
                                             open_in_browser(url);
                                             *status_msg.write().await =
                                                 format!("Abriendo: {}", url);
+                                        }
+                                    }
+                                    KeyCode::Char('m') => {
+                                        if let Some(id) = &selected_article_id {
+                                            let is_read = state.marks.toggle_read(id);
+                                            let _ = state.marks.save().await;
+                                            *status_msg.write().await = if is_read {
+                                                "Marcado como leído.".to_string()
+                                            } else {
+                                                "Marcado como por leer.".to_string()
+                                            };
+                                        }
+                                    }
+                                    KeyCode::Char('M') => {
+                                        if !visible_ids.is_empty() {
+                                            state.marks.mark_all_read(&visible_ids);
+                                            let _ = state.marks.save().await;
+                                            *status_msg.write().await = format!(
+                                                "{} artículos marcados como leídos.",
+                                                visible_ids.len()
+                                            );
+                                        }
+                                    }
+                                    KeyCode::Char('i') | KeyCode::Char('*') => {
+                                        if let Some(id) = &selected_article_id {
+                                            let is_imp = state.marks.toggle_important(id);
+                                            let _ = state.marks.save().await;
+                                            *status_msg.write().await = if is_imp {
+                                                "Marcado como importante (★).".to_string()
+                                            } else {
+                                                "Quitado de importantes.".to_string()
+                                            };
+                                        }
+                                    }
+                                    KeyCode::Char('s') => {
+                                        if let Some(id) = &selected_article_id {
+                                            let is_saved = state.marks.toggle_saved(id);
+                                            let _ = state.marks.save().await;
+                                            *status_msg.write().await = if is_saved {
+                                                "Guardado en 'Por leer' (⚑).".to_string()
+                                            } else {
+                                                "Quitado de guardados.".to_string()
+                                            };
                                         }
                                     }
                                     KeyCode::Char('d')

@@ -1,5 +1,5 @@
 use crate::fetcher::Article;
-use crate::tui::state::{short_feed_label, AppState, FocusPane, InputMode, TreeNode};
+use crate::tui::state::{short_feed_label, AppState, FocusPane, InputMode, MarkFilter, TreeNode};
 use ratatui::{
     layout::{Constraint, Direction, Layout},
     style::{Color, Modifier, Style},
@@ -92,7 +92,7 @@ pub fn draw_ui(
             Color::Green,
         ),
         InputMode::Normal => (
-            " j/k sig/ant | Tab panel | '/' filtrar | 'a' agregar | 'd' eliminar | 'f' feeds | 'o' abrir | 'q' salir "
+            " j/k sig | Tab panel | 'm' leído | 'i' imp | 's' guardar | 'v' vista | 'M' todo leído | 'o' abrir | 'q' salir "
                 .to_string(),
             state.search_query.as_str(),
             Color::Cyan,
@@ -207,11 +207,23 @@ pub fn draw_ui(
                 );
             f.render_stateful_widget(tree_list, main_chunks[0], &mut state.tree_state);
 
+            let filter_tag = if state.mark_filter == MarkFilter::All {
+                String::new()
+            } else {
+                format!(" [{}]", state.mark_filter.label())
+            };
             let articles_title = match selected_node {
-                TreeNode::All => format!(" Artículos ({}) ", filtered.len()),
-                TreeNode::Topic { name, .. } => format!(" {} ({}) ", name, filtered.len()),
+                TreeNode::All => format!(" Artículos{} ({}) ", filter_tag, filtered.len()),
+                TreeNode::Topic { name, .. } => {
+                    format!(" {}{} ({}) ", name, filter_tag, filtered.len())
+                }
                 TreeNode::Feed { url, .. } => {
-                    format!(" {} ({}) ", short_feed_label(url), filtered.len())
+                    format!(
+                        " {}{} ({}) ",
+                        short_feed_label(url),
+                        filter_tag,
+                        filtered.len()
+                    )
                 }
             };
             let articles_border_color = if state.focus == FocusPane::Articles {
@@ -223,16 +235,44 @@ pub fn draw_ui(
             let items: Vec<ListItem> = filtered
                 .iter()
                 .map(|art| {
+                    let mark = state.marks.get(&art.id);
+                    let imp_span = if mark.important {
+                        Span::styled("★ ", Style::default().fg(Color::Yellow))
+                    } else {
+                        Span::raw("  ")
+                    };
+                    let saved_span = if mark.saved {
+                        Span::styled("⚑ ", Style::default().fg(Color::Magenta))
+                    } else {
+                        Span::raw("")
+                    };
+                    let read_span = if mark.read {
+                        Span::styled("✓ ", Style::default().fg(Color::DarkGray))
+                    } else {
+                        Span::styled("● ", Style::default().fg(Color::Green))
+                    };
+                    let title_style = if mark.read {
+                        Style::default().fg(Color::DarkGray)
+                    } else {
+                        Style::default().add_modifier(Modifier::BOLD)
+                    };
                     let line = Line::from(vec![
+                        imp_span,
+                        saved_span,
+                        read_span,
                         Span::styled(
                             format!("[{}] ", art.published.format("%H:%M")),
                             Style::default().fg(Color::DarkGray),
                         ),
                         Span::styled(
                             format!("{}: ", art.feed_title),
-                            Style::default().fg(Color::Green),
+                            Style::default().fg(if mark.read {
+                                Color::DarkGray
+                            } else {
+                                Color::Green
+                            }),
                         ),
-                        Span::raw(&art.title),
+                        Span::styled(&art.title, title_style),
                     ]);
                     ListItem::new(line)
                 })
@@ -260,10 +300,20 @@ pub fn draw_ui(
 
             let detail_text = if let Some(idx) = state.list_state.selected() {
                 if let Some(art) = filtered.get(idx) {
+                    let mark = state.marks.get(&art.id);
+                    let mut flags = Vec::new();
+                    flags.push(if mark.read { "Leído" } else { "Por leer" });
+                    if mark.important {
+                        flags.push("★ Importante");
+                    }
+                    if mark.saved {
+                        flags.push("⚑ Guardado");
+                    }
                     format!(
-                        "FUENTE: {}\nFECHA:  {}\nENLACE: {}\n\n{}",
+                        "FUENTE: {}\nFECHA:  {}\nESTADO: {}\nENLACE: {}\n\n{}",
                         art.feed_title,
                         art.published.format("%Y-%m-%d %H:%M UTC"),
+                        flags.join(" | "),
                         art.link,
                         art.summary
                     )
